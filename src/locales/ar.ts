@@ -180,6 +180,9 @@ export const ar: MessageCatalog = {
     badDates: "أعطِ السبرنت اسمًا وتاريخ نهاية في يوم البداية أو بعده.",
     pickProject: "اختر مشروعًا وعنوان المعلم.", milestoneProject: "المشروع",
     milestoneAdded: "أُضيف المعلم", noItems: "لا شيء هنا.",
+    archiveCount: "الأرشيف ({{count}})", archiveTitle: "أرشيف السبرنت", archiveHelp: "السبرنتات المغلقة، الأحدث أولًا. افتح أحدها لترى لوحته ومخطط الإنجاز.",
+    archiveEmpty: "لا سبرنتات مغلقة بعد.", backToCurrent: "السبرنتات الحالية", backToArchive: "العودة إلى الأرشيف",
+    noOpen: "لا سبرنتات مفتوحة. أنشئ السبرنت التالي.", closedOn: "أُغلق في {{date}}",
     thisSprint: "هذا السبرنت", emptyMine: "لا شيء مسنَد إليك في السبرنت النشط.",
     openBoard: "فتح اللوحة", upNext: "التالي", allDone: "كل العمل في هذا السبرنت منجز.",
     pointsOf: "أُنجزت {{done}} من {{scope}} نقطة", addToSprint: "إضافة إلى السبرنت",
@@ -196,7 +199,7 @@ export const ar: MessageCatalog = {
   tasks: {
     title: "المهام", description: "اسحب البطاقات بين الأعمدة. انقر بطاقة لفتح صفحتها.",
     new: "مهمة جديدة", search: "بحث في المهام…", allProjects: "كل المشاريع", allCategories: "كل التصنيفات",
-    allSprints: "كل السبرنتات", activeSprint: "السبرنت النشط", unscheduled: "غير مجدول", allKinds: "كل الأنواع",
+    archivedSprints: "السبرنتات المؤرشفة", allSprints: "كل السبرنتات", activeSprint: "السبرنت النشط", unscheduled: "غير مجدول", allKinds: "كل الأنواع",
     type: "النوع", sprint: "السبرنت", points: "النقاط", pointsPh: "1، 2، 3، 5، 8، 13",
     parentRequired: "المهمة الفرعية تحتاج إلى مهمة أم.",
     showArchived: "إظهار المؤرشف", showingArchived: "المؤرشف ظاهر", drop: "أفلت المهام هنا",

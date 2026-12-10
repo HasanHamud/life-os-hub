@@ -4,7 +4,7 @@ import { useStore } from "@/core/store";
 import { PageContainer, PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TaskCard } from "@/components/tasks/TaskCard";
 import type { TaskStatus, WorkItemKind } from "@/core/types";
 import { kindOf, WORK_KINDS } from "@/core/sprints";
@@ -114,7 +114,21 @@ function TasksPage() {
             <SelectItem value="__all__">{t("tasks.allSprints")}</SelectItem>
             <SelectItem value="active">{t("tasks.activeSprint")}</SelectItem>
             <SelectItem value="none">{t("tasks.unscheduled")}</SelectItem>
-            {sprints.map((sprint) => <SelectItem key={sprint.id} value={sprint.id}>{sprint.name}</SelectItem>)}
+            {sprints.filter((sprint) => sprint.status !== "closed").map((sprint) => (
+              <SelectItem key={sprint.id} value={sprint.id}>{sprint.name}</SelectItem>
+            ))}
+            {sprints.some((sprint) => sprint.status === "closed") && (
+              <>
+                <SelectSeparator />
+                <SelectGroup>
+                  <SelectLabel className="text-xs text-muted-foreground">{t("tasks.archivedSprints")}</SelectLabel>
+                  {sprints
+                    .filter((sprint) => sprint.status === "closed")
+                    .sort((a, b) => (b.closedAt ?? b.endDate) - (a.closedAt ?? a.endDate))
+                    .map((sprint) => <SelectItem key={sprint.id} value={sprint.id}>{sprint.name}</SelectItem>)}
+                </SelectGroup>
+              </>
+            )}
           </SelectContent>
         </Select>
         <Select value={kindFilter || "__all__"} onValueChange={(v) => setKindFilter(v === "__all__" ? "" : v)}>

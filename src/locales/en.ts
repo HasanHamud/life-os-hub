@@ -178,6 +178,9 @@ export const en = {
     badDates: "Give the sprint a name and an end date on or after the start.",
     pickProject: "Choose a project and a milestone title.", milestoneProject: "Project",
     milestoneAdded: "Milestone added", noItems: "Nothing here.",
+    archiveCount: "Archive ({{count}})", archiveTitle: "Sprint archive", archiveHelp: "Closed sprints, newest first. Open one to see its board and burndown.",
+    archiveEmpty: "No closed sprints yet.", backToCurrent: "Current sprints", backToArchive: "Back to archive",
+    noOpen: "No open sprints. Create the next one.", closedOn: "Closed {{date}}",
     thisSprint: "This sprint", emptyMine: "Nothing assigned to you in the active sprint.",
     openBoard: "Open board", upNext: "Up next", allDone: "Everything in this sprint is done.",
     pointsOf: "{{done}} of {{scope}} points done", addToSprint: "Add to sprint",
@@ -194,7 +197,7 @@ export const en = {
   tasks: {
     title: "Tasks", description: "Drag cards across columns. Click a card to open its page.",
     new: "New Task", search: "Search tasks…", allProjects: "All projects", allCategories: "All categories",
-    allSprints: "All sprints", activeSprint: "Active sprint", unscheduled: "Unscheduled", allKinds: "All types",
+    archivedSprints: "Archived sprints", allSprints: "All sprints", activeSprint: "Active sprint", unscheduled: "Unscheduled", allKinds: "All types",
     type: "Type", sprint: "Sprint", points: "Points", pointsPh: "1, 2, 3, 5, 8, 13",
     parentRequired: "A subtask needs a parent.",
     showArchived: "Show archived", showingArchived: "Showing archived", drop: "Drop tasks here",

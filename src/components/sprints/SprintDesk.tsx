@@ -4,7 +4,7 @@ import { differenceInCalendarDays, startOfDay } from "date-fns";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { ChevronDown, Plus, Search, X } from "lucide-react";
+import { Archive, ChevronDown, Plus, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -313,19 +313,29 @@ export function SprintDesk() {
   const [closing, setClosing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [addingMilestone, setAddingMilestone] = useState(false);
+  const [view, setView] = useState<"current" | "archive">("current");
+  const [archivedId, setArchivedId] = useState("");
 
   const ordered = useMemo(
-    () => [...sprints].sort((a, b) => a.startDate - b.startDate),
+    () => sprints.filter((sprint) => sprint.status !== "closed").sort((a, b) => a.startDate - b.startDate),
+    [sprints],
+  );
+  const archived = useMemo(
+    () => sprints.filter((sprint) => sprint.status === "closed").sort((a, b) => (b.closedAt ?? b.endDate) - (a.closedAt ?? a.endDate)),
     [sprints],
   );
   const active = ordered.find((sprint) => sprint.status === "active");
 
+  // Closed sprints leave the current view, so closing one moves the board on to the next open sprint.
   useEffect(() => {
     if (selectedId && ordered.some((sprint) => sprint.id === selectedId)) return;
-    setSelectedId(active?.id || ordered.find((sprint) => sprint.status === "planned")?.id || ordered[0]?.id || "");
+    setSelectedId(active?.id || ordered[0]?.id || "");
   }, [ordered, selectedId, active?.id]);
 
-  const sprint = ordered.find((item) => item.id === selectedId);
+  const sprint = view === "archive"
+    ? archived.find((item) => item.id === archivedId)
+    : ordered.find((item) => item.id === selectedId);
+  const showArchiveList = view === "archive" && !sprint;
   const frozen = !sprint || sprint.status === "closed" || !canPlan;
   const totals = sprintTotals(sprint, tasks, milestones);
   const overlap = sprint
@@ -343,19 +353,50 @@ export function SprintDesk() {
   return (
     <section className="rounded-xl border bg-card p-4">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold">{t("sprints.title")}</h2>
-          <p className="text-xs text-muted-foreground">{canPlan ? t("sprints.help") : t("sprints.readOnly")}</p>
-        </div>
+        {view === "archive" ? (
+          <div>
+            <h2 className="text-sm font-semibold">{t("sprints.archiveTitle")}</h2>
+            <p className="text-xs text-muted-foreground">{t("sprints.archiveHelp")}</p>
+          </div>
+        ) : (
+          <div>
+            <h2 className="text-sm font-semibold">{t("sprints.title")}</h2>
+            <p className="text-xs text-muted-foreground">{canPlan ? t("sprints.help") : t("sprints.readOnly")}</p>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
-          {ordered.length > 0 && (
-            <SprintPicker sprints={ordered} value={selectedId} onChange={setSelectedId} className="w-64" />
+          {view === "archive" ? (
+            <>
+              {sprint && (
+                <Button size="sm" variant="ghost" onClick={() => setArchivedId("")}>{t("sprints.backToArchive")}</Button>
+              )}
+              <Button size="sm" variant="outline" onClick={() => { setView("current"); setArchivedId(""); }}>
+                {t("sprints.backToCurrent")}
+              </Button>
+            </>
+          ) : (
+            <>
+              {ordered.length > 0 && (
+                <SprintPicker sprints={ordered} value={selectedId} onChange={setSelectedId} className="w-64" />
+              )}
+              {archived.length > 0 && (
+                <Button size="sm" variant="ghost" onClick={() => setView("archive")}>
+                  <Archive className="h-3.5 w-3.5" />{t("sprints.archiveCount", { count: archived.length })}
+                </Button>
+              )}
+              {canPlan && <Button size="sm" onClick={() => setCreating(true)}><Plus className="h-3.5 w-3.5" />{t("sprints.create")}</Button>}
+            </>
           )}
-          {canPlan && <Button size="sm" onClick={() => setCreating(true)}><Plus className="h-3.5 w-3.5" />{t("sprints.create")}</Button>}
         </div>
       </div>
 
-      {!sprint && <EmptyState>{t("sprints.empty")}</EmptyState>}
+      {view === "current" && !sprint && (
+        <EmptyState>{archived.length ? t("sprints.noOpen") : t("sprints.empty")}</EmptyState>
+      )}
+
+      {showArchiveList && (
+        <ArchiveList sprints={archived} tasks={tasks} milestones={milestones} onOpen={setArchivedId} />
+      )}
 
       {sprint && (
         <div className="space-y-4">
@@ -545,6 +586,46 @@ export function SprintDesk() {
         </DialogContent>
       </Dialog>
     </section>
+  );
+}
+
+function ArchiveList({
+  sprints, tasks, milestones, onOpen,
+}: {
+  sprints: Sprint[];
+  tasks: Task[];
+  milestones: Milestone[];
+  onOpen: (id: string) => void;
+}) {
+  const { t } = useTranslation();
+  if (sprints.length === 0) return <EmptyState>{t("sprints.archiveEmpty")}</EmptyState>;
+  return (
+    <div className="divide-y divide-border/50 rounded-lg border">
+      {sprints.map((item) => {
+        const totals = sprintTotals(item, tasks, milestones);
+        const pct = totals.scope ? Math.round((totals.done / totals.scope) * 100) : 0;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onOpen(item.id)}
+            className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2.5 text-start text-sm hover:bg-muted/50"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-medium">{item.name}</span>
+              <span className="block text-xs text-muted-foreground">
+                {fmt.date(item.startDate)} → {fmt.date(item.endDate)}
+                {item.closedAt && <><span className="mx-1.5">·</span>{t("sprints.closedOn", { date: fmt.date(item.closedAt) })}</>}
+              </span>
+            </span>
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {t("sprints.pointsOf", { done: totals.done, scope: totals.scope })}
+            </span>
+            <span className="w-10 text-end text-xs font-semibold tabular-nums">{pct}%</span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
