@@ -2,9 +2,9 @@ import { useSyncExternalStore } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
   LayoutDashboard, ListChecks, Calendar, Target, FolderKanban,
-  BarChart3, BookOpen, Settings as SettingsIcon, UserRound,
+  BookOpen, Settings as SettingsIcon, UserRound,
   Wallet, ArrowLeftRight, Layers, PiggyBank, LineChart,
-  GraduationCap, Shield, StickyNote, Timer, Watch, Focus,
+  GraduationCap, Shield, StickyNote, Timer, Watch, IterationCcw,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -24,11 +24,11 @@ interface NavItemConfig {
 const NAV: NavItemConfig[] = [
   { to: "/", labelKey: "nav.dashboard", icon: LayoutDashboard, exact: true },
   { to: "/tasks", labelKey: "nav.tasks", icon: ListChecks },
+  { to: "/sprints", labelKey: "nav.sprints", icon: IterationCcw },
   { to: "/calendar", labelKey: "nav.calendar", icon: Calendar },
   { to: "/projects", labelKey: "nav.projects", icon: FolderKanban },
   { to: "/goals", labelKey: "nav.goals", icon: Target },
   { to: "/journal", labelKey: "nav.journal", icon: BookOpen },
-  { to: "/analytics", labelKey: "nav.analytics", icon: BarChart3 },
   { to: "/learn", labelKey: "nav.learn", icon: GraduationCap },
 ];
 
@@ -36,7 +36,6 @@ const OTHERS_NAV: NavItemConfig[] = [
   { to: "/notes", labelKey: "nav.notes", icon: StickyNote },
   { to: "/pomodoro", labelKey: "nav.pomodoro", icon: Timer },
   { to: "/stopwatch", labelKey: "nav.stopwatch", icon: Watch },
-  { to: "/focus", labelKey: "nav.focus", icon: Focus },
 ];
 
 const FINANCE_NAV: NavItemConfig[] = [

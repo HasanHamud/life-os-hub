@@ -62,6 +62,7 @@ const AREA_KEYS: Record<string, string> = {
   sessions: "nav.focus",
   tags: "common.tags",
   logs: "admin.journal",
+  workLogs: "admin.workLogs",
   settings: "common.settings",
   accounts: "nav.accounts",
   transactions: "admin.transactions",
@@ -84,6 +85,7 @@ const AREA_LABELS: Record<string, string> = {
   sessions: "Focus",
   tags: "Tags",
   logs: "Journal",
+  workLogs: "Work logs",
   settings: "Settings",
   accounts: "Accounts",
   transactions: "Transactions",
@@ -169,9 +171,6 @@ function AdminPage() {
 
   useEffect(() => {
     if (me?.role !== "admin") return;
-    // #region agent log
-    fetch("http://127.0.0.1:7358/ingest/16520233-05b9-4a47-9ef8-1e4a695755c4",{method:"POST",headers:{"Content-Type":"application/json","X-Debug-Session-Id":"ae3054"},body:JSON.stringify({sessionId:"ae3054",runId:"post-fix",hypothesisId:"A",location:"admin.tsx:mount",message:"admin dashboard sections",data:{focus:true,activity:true,journalSection:false},timestamp:Date.now()})}).catch(()=>{});
-    // #endregion
     load().catch((err) => setError(translateError(err instanceof Error ? err.message : "Could not load the dashboard")));
   }, [me?.role]);
 
@@ -261,7 +260,7 @@ function AdminPage() {
       </div>
 
       <div className="grid lg:grid-cols-2 gap-4 mb-6">
-        <ChartCard title="Focus minutes by person — last 7 days">
+        <ChartCard title={t("admin.stopwatchByPerson")}>
           <ResponsiveContainer width="100%" height={220}>
             <BarChart data={overview?.focusByPerson ?? []}>
               <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />

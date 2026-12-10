@@ -1,6 +1,8 @@
 import type { ThemeId } from "./theme";
 
 export type TaskStatus = "backlog" | "todo" | "in_progress" | "blocked" | "done";
+export type WorkItemKind = "story" | "task" | "subtask" | "bug";
+export type SprintStatus = "planned" | "active" | "closed";
 export type Priority = "low" | "med" | "high" | "urgent";
 export type BlockType = "work" | "freelance" | "personal" | "studies" | "university";
 export type SessionType = "focus" | "break";
@@ -26,7 +28,10 @@ export interface Task {
   tagIds: string[];
   parentTaskId?: string;
   dependsOnIds?: string[];
-  assigneeId?: string;
+  assigneeIds?: string[];
+  kind?: WorkItemKind;
+  sprintId?: string;
+  points?: number;
   createdBy?: string;
   recurrence?: Recurrence;
   recurrenceParentId?: string; // if generated from a recurring template
@@ -38,16 +43,71 @@ export interface Task {
 
 export const PROJECT_CATEGORY_PRESETS = ["Work", "Freelance", "Personal", "Studies", "University"] as const;
 
+export interface ProjectCategory {
+  name: string;
+  icon: string;
+  color: string;
+  managed?: boolean;
+}
+
+export interface Milestone {
+  id: string;
+  projectId: string;
+  title: string;
+  date?: number;
+  done?: boolean;
+  doneAt?: number;
+  sprintId?: string;
+  points?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SprintCommitment {
+  itemType: "task" | "milestone";
+  itemId: string;
+  points: number | null;
+}
+
+export interface SprintScopeEvent {
+  at: number;
+  action: "add" | "remove" | "repoint" | "complete" | "reopen";
+  itemType: "task" | "milestone";
+  itemId: string;
+  points: number | null;
+}
+
+export interface Sprint {
+  id: string;
+  name: string;
+  goal?: string;
+  startDate: number;
+  endDate: number;
+  status: SprintStatus;
+  startedAt?: number;
+  closedAt?: number;
+  commitment?: SprintCommitment[];
+  scopeLog?: SprintScopeEvent[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface Project {
   id: string;
   name: string;
   description?: string;
   color?: string;
+  icon?: string;
   category?: string;
   managerId?: string;
   memberIds?: string[];
+  startDate?: number;
+  targetDate?: number;
+  pinned?: boolean;
+  milestones?: Milestone[];
   archived?: boolean;
   createdAt: number;
+  userId?: string;
 }
 
 export interface Goal {
@@ -76,6 +136,17 @@ export interface Tag {
   id: string;
   name: string;
   color: string;
+}
+
+export interface WorkLog {
+  id: string;
+  taskId: string;
+  date: string; // YYYY-MM-DD
+  content: string;
+  minutes?: number | null;
+  authorId?: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface LogEntry {
@@ -199,4 +270,5 @@ export interface Settings {
   baseCurrency: Currency; // currency totals are reported in
   usdToLbpRate: number; // how many LBP for 1 USD (e.g. 90000)
   financeEnabled: boolean;
+  projectCategories: ProjectCategory[];
 }

@@ -197,9 +197,6 @@ async function handleAdmin(req, res, parts, actor) {
     const entries = date
       ? database.listJournalsByDate(date).filter((row) => !userId || row.userId === userId)
       : database.listMemberJournals(userId);
-    // #region agent log
-    fetch("http://127.0.0.1:7358/ingest/16520233-05b9-4a47-9ef8-1e4a695755c4",{method:"POST",headers:{"Content-Type":"application/json","X-Debug-Session-Id":"ae3054"},body:JSON.stringify({sessionId:"ae3054",runId:"post-fix",hypothesisId:"C",location:"server/index.cjs:journals",message:"member journals listed",data:{userId:userId||null,people:people.length,entries:entries.length,adminEntries:0},timestamp:Date.now()})}).catch(()=>{});
-    // #endregion
     send(res, 200, { people, entries });
     return;
   }
@@ -214,6 +211,35 @@ async function handleAdmin(req, res, parts, actor) {
   if (req.method === "POST" && parts.length === 3 && parts[2] === "activity") {
     const body = await readJson(req);
     send(res, 200, database.deleteActivityRange(body.from, body.to));
+    return;
+  }
+  send(res, 404, { error: "Not found" });
+}
+
+async function handleTimesheet(req, res, parts, url, actor) {
+  if (req.method === "GET" && parts.length === 2) {
+    const query = url.searchParams;
+    send(res, 200, database.readTimesheet(actor, {
+      from: query.get("from"),
+      to: query.get("to"),
+      userId: query.get("userId"),
+    }));
+    return;
+  }
+  if (req.method === "PUT" && parts.length === 3 && parts[2] === "policy") {
+    send(res, 200, database.saveTimesheetPolicy(actor, await readJson(req)));
+    return;
+  }
+  if (req.method === "PUT" && parts.length === 3 && parts[2] === "entries") {
+    send(res, 200, database.saveTimesheetEntry(actor, await readJson(req)));
+    return;
+  }
+  if (req.method === "POST" && parts.length === 3 && parts[2] === "vacations") {
+    send(res, 200, database.addTimesheetVacation(actor, await readJson(req)));
+    return;
+  }
+  if (req.method === "DELETE" && parts.length === 4 && parts[2] === "vacations") {
+    send(res, 200, database.deleteTimesheetVacation(actor, decodeURIComponent(parts[3])));
     return;
   }
   send(res, 404, { error: "Not found" });
@@ -309,8 +335,22 @@ async function handleApi(req, res, url) {
       return true;
     }
 
+    if (parts[1] === "timesheet") {
+      await handleTimesheet(req, res, parts, url, session.user);
+      return true;
+    }
+
     const userId = workspaceId(req, session.user);
     await database.withUser(userId, async () => {
+    if (parts[1] === "sprints" && parts[2] && (parts[3] === "start" || parts[3] === "close") && !parts[4] && req.method === "POST") {
+      const body = parts[3] === "close" ? await readJson(req) : {};
+      const result = parts[3] === "start"
+        ? database.startSprint(parts[2])
+        : database.closeSprint(parts[2], body && body.moveTo ? body.moveTo : null);
+      send(res, 200, result);
+      return true;
+    }
+
     if (req.method === "POST" && url.pathname === "/api/clear") {
       database.clearAll();
       send(res, 200, { ok: true });
@@ -463,8 +503,33 @@ async function main() {
   const actualPort = server.address().port;
   console.log(`[server] Listening on http://${HOST}:${actualPort}`);
 
+  let snapshotTimer = null;
+  const snapshotPath = database.getSnapshotPath();
+  if (snapshotPath) {
+    try {
+      await database.writeSnapshot({ force: true });
+    } catch (error) {
+      console.error("[database] Snapshot failed:", error.message);
+    }
+    console.log(`[database] Snapshot for SQLite tools: ${snapshotPath}`);
+    snapshotTimer = setInterval(() => {
+      database.writeSnapshot({ ifChanged: true }).catch((error) => {
+        console.error("[database] Snapshot failed:", error.message);
+      });
+    }, 15000);
+    snapshotTimer.unref();
+  }
+
+  let shuttingDown = false;
   const shutdown = () => {
-    server.close(() => process.exit(0));
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (snapshotTimer) clearInterval(snapshotTimer);
+    database.writeSnapshot({ force: true })
+      .catch((error) => console.error("[database] Snapshot failed:", error.message))
+      .finally(() => {
+        server.close(() => process.exit(0));
+      });
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

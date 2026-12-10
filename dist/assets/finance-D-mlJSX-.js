@@ -1,0 +1,1 @@
+import{l as t,r,s as o,y as i,j as s,ac as c,a4 as u}from"./index-BLH60Dc3.js";function x(){const n=t(e=>e.loaded),a=t(e=>e.settings.financeEnabled);return r.useSyncExternalStore(o,()=>!!i())||n&&!a?s.jsx(c,{to:"/"}):s.jsx(u,{})}export{x as component};

@@ -1,5 +1,9 @@
+import { useSyncExternalStore } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { SprintSummary, ThisSprint, useCanPlan } from "@/components/sprints/SprintDesk";
+import { WorkspaceAnalytics } from "@/components/admin/WorkspaceAnalytics";
 import { useStore } from "@/core/store";
+import { authState, subscribeAuth } from "@/core/session";
 import { useLearnStore } from "@/core/learn-store";
 import { PageContainer, PageHeader } from "@/components/layout/PageHeader";
 import { TaskRow } from "@/components/tasks/TaskCard";
@@ -25,6 +29,8 @@ export const Route = createFileRoute("/")({
 function DashboardPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const user = useSyncExternalStore(subscribeAuth, () => authState().user);
+  const canPlan = useCanPlan();
   const { tasks, sessions, goals } = useStore();
   const today = new Date();
   const part = greet();
@@ -51,13 +57,19 @@ function DashboardPage() {
         <Stat icon={AlertTriangle} label={t("dashboard.overdue")} value={overdue.length} accent="text-destructive" tint="bg-destructive/15" shape="diamond" />
       </div>
 
+      {canPlan && (
+        <div className="mb-8">
+          <SprintSummary />
+        </div>
+      )}
+
       <div className="grid lg:grid-cols-3 gap-6">
         <section className="lg:col-span-2 space-y-6">
           <Card title={t("dashboard.top")} subtitle={t("dashboard.topHint")}>
             {top.length === 0
               ? <EmptyState>{t("dashboard.emptyTop")}</EmptyState>
               : <div className="divide-y divide-border/50">
-                  {top.map((task) => <TaskRow key={task.id} task={task} onClick={() => navigate({ to: "/tasks/$taskId", params: { taskId: task.id } })} />)}
+                  {top.map((task) => <TaskRow key={task.id} task={task} undoStatus onClick={() => navigate({ to: "/tasks/$taskId", params: { taskId: task.id } })} />)}
                 </div>}
           </Card>
 
@@ -65,12 +77,13 @@ function DashboardPage() {
             {dueToday.length === 0
               ? <EmptyState>{t("dashboard.emptyDue")}</EmptyState>
               : <div className="divide-y divide-border/50">
-                  {dueToday.map((task) => <TaskRow key={task.id} task={task} onClick={() => navigate({ to: "/tasks/$taskId", params: { taskId: task.id } })} />)}
+                  {dueToday.map((task) => <TaskRow key={task.id} task={task} undoStatus onClick={() => navigate({ to: "/tasks/$taskId", params: { taskId: task.id } })} />)}
                 </div>}
           </Card>
         </section>
 
         <aside className="space-y-6">
+          {!canPlan && <ThisSprint />}
           <TodayLearningCard />
 
           <Card title={t("dashboard.activeGoals")} right={<Link to="/goals" className="text-xs text-primary hover:underline">{t("dashboard.allGoals")}</Link>}>
@@ -100,6 +113,12 @@ function DashboardPage() {
           </Card>
         </aside>
       </div>
+
+      {user?.role === "admin" && (
+        <div className="mt-8">
+          <WorkspaceAnalytics />
+        </div>
+      )}
 
     </PageContainer>
   );

@@ -69,9 +69,6 @@ function AdminJournalsPage() {
         }
         setPeople(data.people ?? []);
         setEntries(data.entries ?? []);
-        // #region agent log
-        fetch("http://127.0.0.1:7358/ingest/16520233-05b9-4a47-9ef8-1e4a695755c4",{method:"POST",headers:{"Content-Type":"application/json","X-Debug-Session-Id":"ae3054"},body:JSON.stringify({sessionId:"ae3054",runId:"post-fix",hypothesisId:"B",location:"admin.journals.tsx:load",message:"journals page loaded",data:{url,people:(data.people??[]).length,entries:(data.entries??[]).length,fetchedOverview:false,fetchedActivity:false},timestamp:Date.now()})}).catch(()=>{});
-        // #endregion
       })
       .catch((err) => {
         if (!cancel) setError(err.message);

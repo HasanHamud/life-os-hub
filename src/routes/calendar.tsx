@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   startOfMonth, endOfMonth, startOfWeek, endOfWeek, eachDayOfInterval, addMonths, addDays,
-  format, isToday, isSameMonth, isSameDay,
+  format, isToday, isSameMonth, isSameDay, startOfDay, endOfDay,
 } from "date-fns";
 import { ChevronLeft, ChevronRight, Pencil, CalendarOff, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -31,7 +31,7 @@ type View = "month" | "week" | "day";
 
 function CalendarPage() {
   const { t } = useTranslation();
-  const { tasks, upsertTask, deleteTask } = useStore();
+  const { tasks, upsertTask, deleteTask, sprints } = useStore();
   const rotation = useLearnStore((s) => s.rotation);
   const learningSessions = useLearnStore((s) => s.sessions);
   const [view, setView] = useState<View>("month");
@@ -60,6 +60,10 @@ function CalendarPage() {
     return [anchor];
   }, [view, anchor]);
 
+  const activeSprint = sprints.find((sprint) => sprint.status === "active");
+  const sprintStart = activeSprint ? startOfDay(activeSprint.startDate).getTime() : 0;
+  const sprintEnd = activeSprint ? endOfDay(activeSprint.endDate).getTime() : 0;
+  const inSprint = (day: Date) => !!activeSprint && day.getTime() >= sprintStart && day.getTime() <= sprintEnd;
   const goPrev = () => setAnchor(view === "month" ? addMonths(anchor, -1) : addDays(anchor, view === "week" ? -7 : -1));
   const goNext = () => setAnchor(view === "month" ? addMonths(anchor, 1) : addDays(anchor, view === "week" ? 7 : 1));
 
@@ -108,6 +112,13 @@ function CalendarPage() {
         }
       />
 
+      {activeSprint && (
+        <div className="mb-3 inline-flex items-center gap-2 rounded-md border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs">
+          <span className="font-medium">{activeSprint.name}</span>
+          <span className="text-muted-foreground">{fmt.date(activeSprint.startDate)} → {fmt.date(activeSprint.endDate)}</span>
+        </div>
+      )}
+
       <div className="grid lg:grid-cols-[1fr_280px] gap-4">
         <div className="rounded-xl border bg-card p-3">
           <div className="text-sm font-display font-semibold mb-3">{formatWhen(anchor, "MMMM yyyy")}</div>
@@ -129,6 +140,7 @@ function CalendarPage() {
                         "min-h-[88px] rounded-md border p-1.5 text-xs transition-colors",
                         isSameMonth(day, anchor) ? "bg-background" : "bg-muted/30 text-muted-foreground",
                         isToday(day) && "border-primary",
+                        inSprint(day) && "bg-primary/5",
                       )}>
                       <div className={cn("text-[11px] font-medium tabular-nums mb-1", isToday(day) && "text-primary")}>
                         {formatWhen(day, "d")}
@@ -180,7 +192,7 @@ function CalendarPage() {
                   <div key={day.toISOString()}
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={() => dropOn(day)}
-                    className={cn("rounded-md border p-3 min-h-[280px]", isToday(day) && "border-primary")}>
+                    className={cn("rounded-md border p-3 min-h-[280px]", isToday(day) && "border-primary", inSprint(day) && "bg-primary/5")}>
                     <div className="text-sm font-medium mb-2">
                       <div className="text-[10px] text-muted-foreground uppercase">{formatWhen(day, "EEE")}</div>
                       {formatWhen(day, "MMM d")}

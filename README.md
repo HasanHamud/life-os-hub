@@ -60,6 +60,8 @@ The database is created automatically on first start. Default location:
 | macOS | `~/Library/Application Support/life-os-hub/life-os.db` |
 | Linux | `~/.config/life-os-hub/life-os.db` |
 
+While the server is running it also keeps a single SQLite file at `data/life-os.db` in this project. Open that file in DB Browser for SQLite, DBeaver, or another SQLite tool. The app still reads and writes the database in the table above. Close the tool if you want `data/life-os.db` to refresh.
+
 ## Optional environment variables
 
 Set these in the shell before `npm run dev` or `npm start`.
@@ -68,7 +70,8 @@ Set these in the shell before `npm run dev` or `npm start`.
 | --- | --- | --- |
 | `PORT` | `9090` | Port the server listens on |
 | `LIFE_OS_HOST` | `127.0.0.1` | Bind address. `127.0.0.1` is this computer only |
-| `LIFE_OS_DB` | see table above | Full path to the SQLite file |
+| `LIFE_OS_DB` | see table above | Full path to the SQLite file. When this is set, the project snapshot is not written |
+| `LIFE_OS_SNAPSHOT` | `data/life-os.db` | Full path of the snapshot file. Setting it writes a snapshot even when `LIFE_OS_DB` is set |
 
 PowerShell:
 

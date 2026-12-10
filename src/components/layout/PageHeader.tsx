@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 export function PageHeader({
   title, description, actions, className,
-}: { title: string; description?: string; actions?: ReactNode; className?: string }) {
+}: { title: ReactNode; description?: string; actions?: ReactNode; className?: string }) {
   return (
     <div className={cn("flex items-start justify-between gap-4 mb-6", className)}>
       <div>

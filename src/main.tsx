@@ -5,6 +5,10 @@ import { router } from "./router";
 import { getOne } from "./core/db";
 import { applyTheme, DEFAULT_THEME, rememberedTheme } from "./core/theme";
 import { applyLocale, rememberedLocale } from "./core/locale";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
+import "@fontsource-variable/noto-sans-arabic";
+import "@fontsource-variable/source-serif-4/opsz.css";
 import "./styles.css";
 
 class ErrorBoundary extends Component<{ children: React.ReactNode }, { error: Error | null }> {

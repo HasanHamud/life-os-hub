@@ -54,6 +54,15 @@ export const projectProgress = (projectId: string, tasks: Task[]) => {
   return Math.round((linked.filter((t) => t.status === "done").length / linked.length) * 100);
 };
 
+export type ProjectHealth = "on_track" | "watch" | "at_risk";
+
+export function projectHealth(tasks: Task[]): ProjectHealth {
+  const open = tasks.filter((task) => task.status !== "done");
+  if (open.some((task) => isOverdue(task) || task.status === "blocked")) return "at_risk";
+  if (open.some((task) => isDueToday(task))) return "watch";
+  return "on_track";
+}
+
 export const sessionsOnDay = (sessions: Session[], date: Date) => {
   const s = startOfDay(date).getTime(), e = endOfDay(date).getTime();
   return sessions.filter((x) => x.startTime >= s && x.startTime <= e && x.type === "focus");

@@ -8,15 +8,14 @@ import { useStore } from "@/core/store";
 const NAV: { to: string; labelKey: string; activePaths?: string[] }[] = [
   { to: "/", labelKey: "nav.dashboard" },
   { to: "/tasks", labelKey: "nav.tasks" },
+  { to: "/sprints", labelKey: "nav.sprints" },
   { to: "/calendar", labelKey: "nav.calendar" },
   { to: "/projects", labelKey: "nav.projects" },
   { to: "/goals", labelKey: "nav.goals" },
   { to: "/notes", labelKey: "nav.notes" },
   { to: "/pomodoro", labelKey: "nav.pomodoro" },
   { to: "/stopwatch", labelKey: "nav.stopwatch" },
-  { to: "/focus", labelKey: "nav.focus" },
   { to: "/journal", labelKey: "nav.journal" },
-  { to: "/analytics", labelKey: "nav.analytics" },
   { to: "/learn", labelKey: "nav.learn" },
   { to: "/settings", labelKey: "nav.settings" },
 ];
@@ -54,7 +53,9 @@ export function MobileNav({ open, onClose }: { open: boolean; onClose: () => voi
 
   return (
     <nav className="grid max-h-[70vh] grid-cols-3 gap-1 overflow-y-auto border-b bg-sidebar p-2 md:hidden">
-      {items.map(({ to, labelKey, activePaths }) => {
+      {items.map((item) => {
+        const activePaths = "activePaths" in item ? item.activePaths : undefined;
+        const { to, labelKey } = item;
         const active = activePaths
           ? activePaths.includes(path)
           : to === "/" || to === "/admin" ? path === to : path.startsWith(to);

@@ -77,6 +77,15 @@ const SERVER_ERRORS: Record<string, string> = {
   "Unknown error": "errors.unknown",
   "Pick a valid date": "errors.activityDates",
   "The end date is before the start date": "errors.activityRange",
+  "Enter the hours per day": "errors.hoursPerDay",
+  "Enter a valid hour": "errors.validHour",
+  "Enter a valid minute": "errors.validMinute",
+  "Enter a valid break": "errors.validBreak",
+  "Enter a valid transportation amount": "errors.validTransport",
+  "Set both start and end time": "errors.bothTimes",
+  "End time must be after start time": "errors.endAfterStart",
+  "Break cannot be longer than the shift": "errors.breakTooLong",
+  "Pick a shorter range": "errors.shorterRange",
 };
 
 export function translateError(message: string): string {

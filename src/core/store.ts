@@ -1,20 +1,21 @@
 import { create } from "zustand";
 import { addDays, addMonths, addWeeks, addYears, format, startOfDay, isAfter } from "date-fns";
 import {
-  getAll, putOne, delOne, uid, getOne, clearStore,
+  getAll, putOne, delOne, uid, getOne, clearStore, sprintAction,
 } from "./db";
 import type {
-  Task, Project, Goal, Session, Tag, LogEntry, Settings, TaskStatus, Recurrence, Note,
-  WeeklyPlan, WeekTemplate,
+  Task, Project, Goal, Session, Tag, LogEntry, WorkLog, Settings, TaskStatus, Recurrence, Note,
+  WeeklyPlan, WeekTemplate, Milestone, Sprint, WorkItemKind,
 } from "./types";
 import { DEFAULT_WEEK_CATEGORIES } from "./types";
+import { normalizeProjectCategories, projectCategoryFor, seedProjectCategories } from "./project-meta";
 import type {
   Account, Transaction, Category, Budget, SavingsGoal, FinanceRecurrence,
 } from "./finance-types";
 import { recomputeAccountBalances } from "./finance-utils";
 import { DEFAULT_THEME, normalizeTheme } from "./theme";
 import { normalizeLocale } from "./locale";
-import { viewUserId } from "./session";
+import { authState, viewUserId } from "./session";
 
 type LoadGuard = { epoch: number; view: string | null };
 
@@ -22,6 +23,25 @@ let loadEpoch = 0;
 
 function loadMoved(guard?: LoadGuard) {
   return !!guard && (loadEpoch !== guard.epoch || viewUserId() !== guard.view);
+}
+
+function workspaceOwnerId() {
+  return viewUserId() || authState().user?.id || null;
+}
+
+function withSavedCategories(settings: Settings, saved: Partial<Settings> | undefined): Settings {
+  if (!Array.isArray(saved?.projectCategories)) return settings;
+  return { ...settings, projectCategories: saved.projectCategories, id: "global" };
+}
+
+function sameSettings(a: Settings, b: Settings): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    const left = (a as unknown as Record<string, unknown>)[key];
+    const right = (b as unknown as Record<string, unknown>)[key];
+    if (JSON.stringify(left) !== JSON.stringify(right)) return false;
+  }
+  return true;
 }
 
 function taskIdsOf(entry?: Partial<LogEntry> | null): string[] {
@@ -38,14 +58,53 @@ function normalizeLog(log: LogEntry): LogEntry {
   return { ...log, relatedTaskIds: taskIdsOf(log) };
 }
 
+function normalizeMilestone(item: Milestone): Milestone {
+  return {
+    ...item,
+    done: !!item.done,
+    sprintId: item.sprintId || undefined,
+    points: item.points ?? undefined,
+    date: item.date ?? undefined,
+    doneAt: item.doneAt ?? undefined,
+  };
+}
+
+function normalizeTask(task: Task): Task {
+  const kind: WorkItemKind = task.kind ?? (task.parentTaskId ? "subtask" : "task");
+  return {
+    ...task,
+    kind,
+    sprintId: task.sprintId || undefined,
+    points: kind === "subtask" ? undefined : (task.points ?? undefined),
+    tagIds: task.tagIds ?? [],
+    assigneeIds: task.assigneeIds ?? [],
+  };
+}
+
+function normalizeWorkLog(entry: WorkLog): WorkLog {
+  return {
+    id: entry.id,
+    taskId: entry.taskId,
+    date: entry.date,
+    content: entry.content,
+    minutes: entry.minutes ?? null,
+    authorId: entry.authorId,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+  };
+}
+
 interface State {
   loaded: boolean;
   tasks: Task[];
+  milestones: Milestone[];
+  sprints: Sprint[];
   projects: Project[];
   goals: Goal[];
   sessions: Session[];
   tags: Tag[];
   logs: LogEntry[];
+  workLogs: WorkLog[];
   settings: Settings;
 
   // Weekly plan
@@ -63,13 +122,43 @@ interface State {
   load: () => Promise<void>;
 
   // tasks
-  upsertTask: (t: Partial<Omit<Task, "projectId" | "assigneeId">> & { title?: string; projectId?: string | null; assigneeId?: string | null }) => Promise<Task>;
+  upsertTask: (t: Partial<Omit<Task, "projectId" | "assigneeIds" | "sprintId" | "parentTaskId" | "points">> & {
+    title?: string;
+    projectId?: string | null;
+    assigneeIds?: string[] | null;
+    sprintId?: string | null;
+    parentTaskId?: string | null;
+    points?: number | null;
+  }) => Promise<Task>;
   deleteTask: (id: string) => Promise<void>;
   setTaskStatus: (id: string, status: TaskStatus) => Promise<void>;
 
   // projects
-  upsertProject: (p: Partial<Omit<Project, "managerId" | "memberIds">> & { name?: string; managerId?: string | null; memberIds?: string[] }) => Promise<Project>;
+  upsertProject: (p: Partial<Omit<Project, "managerId" | "memberIds" | "startDate" | "targetDate" | "category">> & {
+    name?: string;
+    managerId?: string | null;
+    memberIds?: string[];
+    startDate?: number | null;
+    targetDate?: number | null;
+    category?: string | null;
+  }) => Promise<Project>;
   deleteProject: (id: string) => Promise<void>;
+
+  upsertMilestone: (m: Partial<Omit<Milestone, "sprintId" | "points" | "date" | "doneAt">> & {
+    title?: string;
+    projectId?: string;
+    sprintId?: string | null;
+    points?: number | null;
+    date?: number | null;
+    doneAt?: number | null;
+  }) => Promise<Milestone>;
+  deleteMilestone: (id: string) => Promise<void>;
+  replaceProjectMilestones: (projectId: string, next: Milestone[]) => Promise<void>;
+
+  upsertSprint: (s: Partial<Sprint> & { name?: string }) => Promise<Sprint>;
+  deleteSprint: (id: string) => Promise<void>;
+  startSprint: (id: string) => Promise<void>;
+  closeSprint: (id: string, moveTo: string | null) => Promise<void>;
 
   // goals
   upsertGoal: (g: Partial<Goal> & { title?: string }) => Promise<Goal>;
@@ -90,8 +179,14 @@ interface State {
   upsertLog: (l: Partial<LogEntry> & { content?: string; date?: string }) => Promise<LogEntry>;
   deleteLog: (id: string) => Promise<void>;
 
+  upsertWorkLog: (entry: Partial<WorkLog> & { taskId?: string; content?: string; date?: string }) => Promise<WorkLog>;
+  deleteWorkLog: (id: string) => Promise<void>;
+
   // settings
-  updateSettings: (s: Partial<Settings>) => Promise<void>;
+  updateSettings: (s: Partial<Settings>) => Promise<Settings>;
+  addProjectCategory: (name: string) => Promise<boolean>;
+  renameProjectCategory: (from: string, to: string) => Promise<boolean>;
+  removeProjectCategory: (name: string) => Promise<void>;
 
   // recurrence: ensure recurring task instances exist for the next N days
   materializeRecurring: (guard?: LoadGuard) => Promise<void>;
@@ -146,16 +241,20 @@ export const DEFAULT_SETTINGS: Settings = {
   baseCurrency: "USD",
   usdToLbpRate: 90000,
   financeEnabled: false,
+  projectCategories: seedProjectCategories([]),
 };
 
 export const useStore = create<State>((set, get) => ({
   loaded: false,
   tasks: [],
+  milestones: [],
+  sprints: [],
   projects: [],
   goals: [],
   sessions: [],
   tags: [],
   logs: [],
+  workLogs: [],
   settings: DEFAULT_SETTINGS,
 
   accounts: [],
@@ -172,15 +271,17 @@ export const useStore = create<State>((set, get) => ({
     const view = viewUserId();
     const guard = { epoch, view };
     const stale = () => loadMoved(guard);
-    const [tasks, projects, goals, sessions, tags, logs,
-      accounts, transactions, categories, budgets, savingsGoals, notes,
-      weeklyPlans, weekTemplates] = await Promise.all([
+    const [stored, t2, p2, g2, ses2, tg2, lg2, workLogs,
+      acc2, tx2, cat2, bud2, sg2, n2,
+      wp2, wt2, milestoneRows, sprintRows] = await Promise.all([
+      getOne<Settings>("settings", "global"),
       getAll<Task>("tasks"),
       getAll<Project>("projects"),
       getAll<Goal>("goals"),
       getAll<Session>("sessions"),
       getAll<Tag>("tags"),
       getAll<LogEntry>("logs"),
+      getAll<WorkLog>("workLogs"),
       getAll<Account>("accounts"),
       getAll<Transaction>("transactions"),
       getAll<Category>("categories"),
@@ -189,13 +290,20 @@ export const useStore = create<State>((set, get) => ({
       getAll<Note>("notes"),
       getAll<WeeklyPlan>("weeklyPlans"),
       getAll<WeekTemplate>("weekTemplates"),
+      getAll<Milestone>("milestones"),
+      getAll<Sprint>("sprints"),
     ]);
     if (stale()) return;
-    let settings = await getOne<Settings>("settings", "global");
-    if (stale()) return;
+    let settings = stored;
+    const owner = workspaceOwnerId();
+    const usedCategories = p2
+      .filter((project) => owner && project.userId === owner)
+      .map((project) => project.category)
+      .filter((name): name is string => !!name);
+    const projectCategories = normalizeProjectCategories(settings?.projectCategories)
+      ?? seedProjectCategories(usedCategories);
     if (!settings) {
-      settings = DEFAULT_SETTINGS;
-      await putOne("settings", settings);
+      settings = { ...DEFAULT_SETTINGS, projectCategories };
     } else {
       // backfill new fields for existing installs
       settings = {
@@ -204,35 +312,21 @@ export const useStore = create<State>((set, get) => ({
         locale: normalizeLocale(settings.locale),
         theme: normalizeTheme(settings.theme),
         financeEnabled: Boolean(settings.financeEnabled),
+        projectCategories,
       };
-      await putOne("settings", settings);
     }
-    if (stale()) return;
-
-    const [t2, p2, g2, ses2, tg2, lg2,
-      acc2, tx2, cat2, bud2, sg2, n2,
-      wp2, wt2] = await Promise.all([
-      getAll<Task>("tasks"),
-      getAll<Project>("projects"),
-      getAll<Goal>("goals"),
-      getAll<Session>("sessions"),
-      getAll<Tag>("tags"),
-      getAll<LogEntry>("logs"),
-      getAll<Account>("accounts"),
-      getAll<Transaction>("transactions"),
-      getAll<Category>("categories"),
-      getAll<Budget>("budgets"),
-      getAll<SavingsGoal>("savingsGoals"),
-      getAll<Note>("notes"),
-      getAll<WeeklyPlan>("weeklyPlans"),
-      getAll<WeekTemplate>("weekTemplates"),
-    ]);
-    if (stale()) return;
+    // Only write back when normalizing changed something (new install or new fields).
+    if (!stored || !sameSettings(stored, settings)) {
+      settings = withSavedCategories(settings, await putOne("settings", settings));
+      if (stale()) return;
+    }
 
     const accWithBalances = recomputeAccountBalances(acc2, tx2);
 
     set({
-      tasks: t2, projects: p2, goals: g2, sessions: ses2, tags: tg2, logs: lg2.map(normalizeLog), settings,
+      tasks: t2.map(normalizeTask), projects: p2, goals: g2, sessions: ses2, tags: tg2, logs: lg2.map(normalizeLog),
+      milestones: milestoneRows.map(normalizeMilestone), sprints: sprintRows,
+      workLogs: workLogs.map(normalizeWorkLog), settings,
       accounts: accWithBalances, transactions: tx2, categories: cat2, budgets: bud2, savingsGoals: sg2,
       notes: n2,
       weeklyPlans: wp2, weekTemplates: wt2,
@@ -248,6 +342,7 @@ export const useStore = create<State>((set, get) => ({
   upsertTask: async (patch) => {
     const now = Date.now();
     const existing = patch.id ? get().tasks.find((x) => x.id === patch.id) : undefined;
+    const kind = patch.kind ?? existing?.kind ?? "task";
     const task: Task = {
       id: existing?.id ?? uid(),
       title: patch.title ?? existing?.title ?? "Untitled",
@@ -259,9 +354,14 @@ export const useStore = create<State>((set, get) => ({
       projectId: patch.projectId === null ? undefined : (patch.projectId ?? existing?.projectId),
       goalId: patch.goalId ?? existing?.goalId,
       tagIds: patch.tagIds ?? existing?.tagIds ?? [],
-      parentTaskId: patch.parentTaskId ?? existing?.parentTaskId,
+      parentTaskId: "parentTaskId" in patch ? (patch.parentTaskId || undefined) : existing?.parentTaskId,
       dependsOnIds: patch.dependsOnIds ?? existing?.dependsOnIds ?? [],
-      assigneeId: patch.assigneeId === null ? undefined : (patch.assigneeId ?? existing?.assigneeId),
+      assigneeIds: patch.assigneeIds === null ? [] : (patch.assigneeIds ?? existing?.assigneeIds ?? []),
+      kind,
+      sprintId: "sprintId" in patch ? (patch.sprintId || undefined) : existing?.sprintId,
+      points: kind === "subtask"
+        ? undefined
+        : ("points" in patch ? (patch.points ?? undefined) : existing?.points),
       createdBy: existing?.createdBy,
       recurrence: patch.recurrence ?? existing?.recurrence,
       recurrenceParentId: patch.recurrenceParentId ?? existing?.recurrenceParentId,
@@ -275,18 +375,37 @@ export const useStore = create<State>((set, get) => ({
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
-    await putOne("tasks", { ...task, projectId: task.projectId ?? null });
+    const saved = await putOne("tasks", {
+      ...task,
+      projectId: task.projectId ?? null,
+      sprintId: task.sprintId ?? null,
+      points: task.points ?? null,
+      parentTaskId: task.parentTaskId ?? null,
+      completedAt: task.completedAt ?? null,
+    });
+    const stored: Task = normalizeTask({
+      ...task,
+      createdBy: saved.createdBy ?? task.createdBy,
+      assigneeIds: Array.isArray(saved.assigneeIds) ? saved.assigneeIds : task.assigneeIds,
+      kind: saved.kind ?? task.kind,
+      sprintId: saved.sprintId || undefined,
+      points: saved.points ?? undefined,
+    });
     set((s) => ({
-      tasks: existing ? s.tasks.map((x) => (x.id === task.id ? task : x)) : [...s.tasks, task],
+      tasks: existing ? s.tasks.map((x) => (x.id === stored.id ? stored : x)) : [...s.tasks, stored],
     }));
-    return task;
+    return stored;
   },
 
   deleteTask: async (id) => {
     await delOne("tasks", id);
     const subs = get().tasks.filter((t) => t.parentTaskId === id);
     for (const s of subs) await delOne("tasks", s.id);
-    set((s) => ({ tasks: s.tasks.filter((t) => t.id !== id && t.parentTaskId !== id) }));
+    const gone = new Set([id, ...subs.map((s) => s.id)]);
+    set((s) => ({
+      tasks: s.tasks.filter((t) => !gone.has(t.id)),
+      workLogs: s.workLogs.filter((entry) => !gone.has(entry.taskId)),
+    }));
   },
 
   setTaskStatus: async (id, status) => {
@@ -297,24 +416,169 @@ export const useStore = create<State>((set, get) => ({
 
   upsertProject: async (patch) => {
     const existing = patch.id ? get().projects.find((x) => x.id === patch.id) : undefined;
+    const startDate = patch.startDate === null ? undefined : (patch.startDate ?? existing?.startDate);
+    const targetDate = patch.targetDate === null ? undefined : (patch.targetDate ?? existing?.targetDate);
+    const category = patch.category === null
+      ? undefined
+      : (typeof patch.category === "string" ? patch.category.trim() || undefined : existing?.category);
     const p: Project = {
       id: existing?.id ?? uid(),
       name: patch.name ?? existing?.name ?? "Untitled Project",
       description: patch.description ?? existing?.description,
       color: patch.color ?? existing?.color ?? "#d4a574",
-      category: patch.category ?? existing?.category,
+      icon: patch.icon ?? existing?.icon,
+      ...(category ? { category } : {}),
       managerId: patch.managerId === null ? undefined : (patch.managerId ?? existing?.managerId),
       memberIds: "memberIds" in patch ? patch.memberIds ?? existing?.memberIds ?? [] : existing?.memberIds,
+      startDate,
+      targetDate,
+      pinned: patch.pinned ?? existing?.pinned ?? false,
+      milestones: "milestones" in patch ? (patch.milestones ?? []) : existing?.milestones,
       archived: patch.archived ?? existing?.archived ?? false,
       createdAt: existing?.createdAt ?? Date.now(),
     };
-    await putOne("projects", p);
-    set((s) => ({ projects: existing ? s.projects.map((x) => (x.id === p.id ? p : x)) : [...s.projects, p] }));
-    return p;
+    const saved = await putOne("projects", {
+      ...p,
+      category: category ?? null,
+      startDate: patch.startDate === null ? null : p.startDate,
+      targetDate: patch.targetDate === null ? null : p.targetDate,
+    });
+    const stored: Project = { ...p, userId: saved?.userId ?? existing?.userId };
+    set((s) => ({ projects: existing ? s.projects.map((x) => (x.id === stored.id ? stored : x)) : [...s.projects, stored] }));
+    return stored;
   },
   deleteProject: async (id) => {
     await delOne("projects", id);
-    set((s) => ({ projects: s.projects.filter((p) => p.id !== id) }));
+    set((s) => ({
+      projects: s.projects.filter((p) => p.id !== id),
+      milestones: s.milestones.filter((item) => item.projectId !== id),
+    }));
+  },
+
+  upsertMilestone: async (patch) => {
+    const existing = patch.id ? get().milestones.find((item) => item.id === patch.id) : undefined;
+    const now = Date.now();
+    const milestone: Milestone = {
+      id: existing?.id ?? patch.id ?? uid(),
+      projectId: patch.projectId || existing?.projectId || "",
+      title: patch.title ?? existing?.title ?? "",
+      date: "date" in patch ? (patch.date ?? undefined) : existing?.date,
+      done: patch.done ?? existing?.done ?? false,
+      doneAt: patch.done === true ? (existing?.doneAt ?? now) : patch.done === false ? undefined : existing?.doneAt,
+      sprintId: "sprintId" in patch ? (patch.sprintId || undefined) : existing?.sprintId,
+      points: "points" in patch ? (patch.points ?? undefined) : existing?.points,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    const saved = await putOne("milestones", {
+      id: milestone.id,
+      projectId: milestone.projectId,
+      title: milestone.title,
+      done: !!milestone.done,
+      date: milestone.date ?? null,
+      sprintId: milestone.sprintId ?? null,
+      points: milestone.points ?? null,
+      doneAt: milestone.doneAt ?? null,
+      createdAt: milestone.createdAt,
+      updatedAt: milestone.updatedAt,
+    });
+    const stored = normalizeMilestone({
+      ...milestone,
+      done: !!saved.done,
+      date: saved.date ?? undefined,
+      sprintId: saved.sprintId || undefined,
+      points: saved.points ?? undefined,
+      doneAt: saved.doneAt ?? undefined,
+    });
+    set((s) => ({
+      milestones: existing
+        ? s.milestones.map((item) => (item.id === stored.id ? stored : item))
+        : [...s.milestones, stored],
+    }));
+    return stored;
+  },
+
+  deleteMilestone: async (id) => {
+    await delOne("milestones", id);
+    set((s) => ({ milestones: s.milestones.filter((item) => item.id !== id) }));
+  },
+
+  replaceProjectMilestones: async (projectId, next) => {
+    const current = get().milestones.filter((item) => item.projectId === projectId);
+    const keep = new Set(next.map((item) => item.id));
+    for (const item of current) {
+      if (!keep.has(item.id)) await get().deleteMilestone(item.id);
+    }
+    for (const item of next) {
+      await get().upsertMilestone({ ...item, projectId });
+    }
+  },
+
+  upsertSprint: async (patch) => {
+    const existing = patch.id ? get().sprints.find((item) => item.id === patch.id) : undefined;
+    const now = Date.now();
+    const sprint: Sprint = {
+      id: existing?.id ?? uid(),
+      name: patch.name ?? existing?.name ?? "Sprint",
+      goal: patch.goal ?? existing?.goal,
+      startDate: patch.startDate ?? existing?.startDate ?? now,
+      endDate: patch.endDate ?? existing?.endDate ?? now,
+      status: existing?.status ?? "planned",
+      startedAt: existing?.startedAt,
+      closedAt: existing?.closedAt,
+      commitment: existing?.commitment,
+      scopeLog: existing?.scopeLog,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    const saved = await putOne("sprints", sprint);
+    const stored: Sprint = { ...sprint, ...saved, status: saved.status ?? sprint.status };
+    set((s) => ({
+      sprints: existing ? s.sprints.map((item) => (item.id === stored.id ? stored : item)) : [...s.sprints, stored],
+    }));
+    return stored;
+  },
+
+  deleteSprint: async (id) => {
+    await delOne("sprints", id);
+    const [tasks, milestones, sprints] = await Promise.all([
+      getAll<Task>("tasks"),
+      getAll<Milestone>("milestones"),
+      getAll<Sprint>("sprints"),
+    ]);
+    set({
+      tasks: tasks.map(normalizeTask),
+      milestones: milestones.map(normalizeMilestone),
+      sprints,
+    });
+  },
+
+  startSprint: async (id) => {
+    await sprintAction(id, "start");
+    const [tasks, milestones, sprints] = await Promise.all([
+      getAll<Task>("tasks"),
+      getAll<Milestone>("milestones"),
+      getAll<Sprint>("sprints"),
+    ]);
+    set({
+      tasks: tasks.map(normalizeTask),
+      milestones: milestones.map(normalizeMilestone),
+      sprints,
+    });
+  },
+
+  closeSprint: async (id, moveTo) => {
+    await sprintAction(id, "close", { moveTo });
+    const [tasks, milestones, sprints] = await Promise.all([
+      getAll<Task>("tasks"),
+      getAll<Milestone>("milestones"),
+      getAll<Sprint>("sprints"),
+    ]);
+    set({
+      tasks: tasks.map(normalizeTask),
+      milestones: milestones.map(normalizeMilestone),
+      sprints,
+    });
   },
 
   upsertGoal: async (patch) => {
@@ -429,10 +693,102 @@ export const useStore = create<State>((set, get) => ({
     set((s) => ({ logs: s.logs.filter((l) => l.id !== id) }));
   },
 
+  upsertWorkLog: async (patch) => {
+    const existing = patch.id ? get().workLogs.find((x) => x.id === patch.id) : undefined;
+    const minutes = "minutes" in patch ? patch.minutes : existing?.minutes;
+    const entry: WorkLog = {
+      id: existing?.id ?? uid(),
+      taskId: patch.taskId ?? existing?.taskId ?? "",
+      date: patch.date ?? existing?.date ?? format(new Date(), "yyyy-MM-dd"),
+      content: patch.content ?? existing?.content ?? "",
+      minutes: minutes == null ? null : Number(minutes),
+      authorId: existing?.authorId,
+      createdAt: existing?.createdAt ?? Date.now(),
+      updatedAt: Date.now(),
+    };
+    const saved = await putOne("workLogs", entry);
+    const next = normalizeWorkLog(saved);
+    set((s) => ({
+      workLogs: existing ? s.workLogs.map((x) => (x.id === next.id ? next : x)) : [...s.workLogs, next],
+    }));
+    return next;
+  },
+  deleteWorkLog: async (id) => {
+    await delOne("workLogs", id);
+    set((s) => ({ workLogs: s.workLogs.filter((entry) => entry.id !== id) }));
+  },
+
   updateSettings: async (patch) => {
     const next = { ...get().settings, ...patch, id: "global" as const };
-    await putOne("settings", next);
-    set({ settings: next });
+    const saved = withSavedCategories(next, await putOne("settings", next));
+    set({ settings: saved });
+    return saved;
+  },
+
+  addProjectCategory: async (name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    const current = get().settings.projectCategories;
+    if (current.some((item) => item.name.toLowerCase() === trimmed.toLowerCase())) return false;
+    const added = projectCategoryFor(trimmed);
+    if (added.managed) delete added.managed;
+    try {
+      await get().updateSettings({ projectCategories: [...current, added] });
+    } catch {
+      return false;
+    }
+    return get().settings.projectCategories.some((item) => !item.managed && item.name.toLowerCase() === trimmed.toLowerCase());
+  },
+
+  renameProjectCategory: async (from, to) => {
+    const nextName = to.trim();
+    if (!nextName) return false;
+    const current = get().settings.projectCategories;
+    const index = current.findIndex((item) => item.name === from);
+    if (index < 0) return false;
+    const item = current[index];
+    if (item.managed && (viewUserId() || authState().user?.role !== "admin")) return false;
+    if (current.some((entry, itemIndex) => itemIndex !== index && entry.name.toLowerCase() === nextName.toLowerCase())) {
+      return false;
+    }
+    const managedName = current.find((entry) => entry.managed)?.name;
+    if (!item.managed && managedName && managedName.toLowerCase() === nextName.toLowerCase()) return false;
+    const projectCategories = current.map((entry, itemIndex) => (
+      itemIndex === index ? { ...entry, name: nextName } : entry
+    ));
+    if (item.managed) {
+      try {
+        await get().updateSettings({ projectCategories });
+        const projects = await getAll<Project>("projects");
+        set({ projects });
+      } catch {
+        return false;
+      }
+      return get().settings.projectCategories.some((entry) => entry.managed && entry.name === nextName);
+    }
+    if (item.name !== nextName) {
+      const owner = workspaceOwnerId();
+      const affected = get().projects.filter((project) => project.category === from && project.userId === owner);
+      for (const project of affected) {
+        await get().upsertProject({ id: project.id, category: nextName });
+      }
+    }
+    await get().updateSettings({ projectCategories });
+    return true;
+  },
+
+  removeProjectCategory: async (name) => {
+    const current = get().settings.projectCategories;
+    const item = current.find((entry) => entry.name === name);
+    if (!item || item.managed) return;
+    const owner = workspaceOwnerId();
+    const affected = get().projects.filter((project) => project.category === name && project.userId === owner);
+    for (const project of affected) {
+      await get().upsertProject({ id: project.id, category: null });
+    }
+    await get().updateSettings({
+      projectCategories: get().settings.projectCategories.filter((entry) => entry.name !== name),
+    });
   },
 
   materializeRecurring: async (guard) => {
@@ -469,6 +825,9 @@ export const useStore = create<State>((set, get) => ({
           projectId: tpl.projectId,
           goalId: tpl.goalId,
           tagIds: tpl.tagIds,
+          assigneeIds: tpl.assigneeIds,
+          kind: tpl.kind ?? "task",
+          parentTaskId: tpl.parentTaskId ?? null,
           recurrenceParentId: tpl.id,
         });
       }

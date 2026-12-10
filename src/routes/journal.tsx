@@ -1,4 +1,4 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@/core/store";
 import { PageContainer, PageHeader } from "@/components/layout/PageHeader";
@@ -18,6 +18,9 @@ import { authState } from "@/core/session";
 import { DayPickerButton } from "@/components/journal/DayPicker";
 
 export const Route = createFileRoute("/journal")({
+  validateSearch: (search: Record<string, unknown>) => ({
+    day: isDay(search.day) ? search.day : undefined,
+  }),
   beforeLoad: () => {
     if (authState().user?.role === "admin") {
       throw redirect({ to: "/admin/journals" });
@@ -32,6 +35,13 @@ export const Route = createFileRoute("/journal")({
 
 type Scale = 1 | 2 | 3 | 4 | 5;
 
+function isDay(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, date] = value.split("-").map(Number);
+  const parsed = new Date(year, month - 1, date);
+  return parsed.getFullYear() === year && parsed.getMonth() === month - 1 && parsed.getDate() === date;
+}
+
 function parseDay(day: string) {
   const [year, month, date] = day.split("-").map(Number);
   return new Date(year, month - 1, date);
@@ -44,8 +54,9 @@ function shiftDay(day: string, amount: number) {
 function JournalPage() {
   const { t } = useTranslation();
   const { logs, tasks, upsertLog, deleteLog } = useStore();
+  const searchDay = Route.useSearch().day;
   const today = format(new Date(), "yyyy-MM-dd");
-  const [day, setDay] = useState(today);
+  const [day, setDay] = useState(searchDay || today);
   const [editingId, setEditingId] = useState<string | null>(null);
   const editingIdRef = useRef(editingId);
   editingIdRef.current = editingId;
@@ -53,6 +64,10 @@ function JournalPage() {
   const [mood, setMood] = useState("");
   const [energy, setEnergy] = useState("");
   const [taskIds, setTaskIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (searchDay) setDay(searchDay);
+  }, [searchDay]);
 
   const loggedDays = useMemo(
     () => [...new Set(logs.map((entry) => entry.date))].map(parseDay),
@@ -234,9 +249,14 @@ function JournalPage() {
                   {entry.mood && <span className="text-[10px] text-muted-foreground">mood {entry.mood}/5</span>}
                   {entry.energy && <span className="text-[10px] text-muted-foreground">energy {entry.energy}/5</span>}
                   {(entry.relatedTaskIds ?? []).map((id) => (
-                    <span key={id} className="text-[10px] rounded-md border px-1.5 py-0.5 text-muted-foreground">
+                    <Link
+                      key={id}
+                      to="/tasks/$taskId"
+                      params={{ taskId: id }}
+                      className="text-[10px] rounded-md border px-1.5 py-0.5 text-muted-foreground hover:text-foreground"
+                    >
                       {taskTitle(id)}
-                    </span>
+                    </Link>
                   ))}
                 </div>
               </article>

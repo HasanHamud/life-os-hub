@@ -5,7 +5,7 @@ export type Notice = {
   id: string;
   actorId: string;
   actorName: string;
-  kind: "journal_note" | "journal_added" | "task_created" | "task_moved";
+  kind: "journal_note" | "journal_added" | "work_logged" | "task_created" | "task_moved";
   subject: string;
   count: number;
   href: string;

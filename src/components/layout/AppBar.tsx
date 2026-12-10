@@ -34,9 +34,8 @@ const PAGES = [
   { to: "/notes", key: "nav.notes" },
   { to: "/pomodoro", key: "nav.pomodoro" },
   { to: "/stopwatch", key: "nav.stopwatch" },
-  { to: "/focus", key: "nav.focus" },
   { to: "/journal", key: "nav.journal" },
-  { to: "/analytics", key: "nav.analytics" },
+  { to: "/timesheet", key: "nav.timesheet" },
   { to: "/learn", key: "nav.learn" },
   { to: "/finance", key: "nav.finance" },
   { to: "/settings", key: "nav.settings" },
@@ -82,6 +81,15 @@ export function AppBar({ menuOpen, onMenu }: { menuOpen: boolean; onMenu: () => 
         <span className="hidden min-w-0 truncate text-sm text-muted-foreground md:inline">{t(page.key)}</span>
       )}
       <div className="ms-auto flex items-center gap-1">
+        <Link
+          to="/timesheet"
+          className={cn(
+            "flex h-8 shrink-0 items-center whitespace-nowrap rounded-md bg-primary px-3 text-[13px] font-medium text-primary-foreground hover:opacity-90",
+            path.startsWith("/timesheet") && "ring-2 ring-primary ring-offset-2 ring-offset-sidebar",
+          )}
+        >
+          {t("nav.timesheet")}
+        </Link>
         <div className="flex h-8 items-center rounded-md bg-sidebar-accent p-0.5" role="group" aria-label={t("appBar.language")}>
           {(["en", "ar"] as const).map((id) => (
             <button

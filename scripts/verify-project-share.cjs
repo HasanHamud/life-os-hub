@@ -100,15 +100,65 @@ async function main() {
     },
   });
   if (task.status !== 200 || task.data.userId !== setup.data.user.id) fail("Project task was not stored on the manager");
+  if (!Array.isArray(task.data.assigneeIds) || task.data.assigneeIds.length) fail("New task should start unassigned");
 
   for (const person of [a, b]) {
     const tasks = await api("/api/tasks", { cookie: person.cookie });
     const projects = await api("/api/projects", { cookie: person.cookie });
-    if (!has(tasks, "shared-task") || !has(projects, "shared-project")) fail("Assigned member cannot see the project task");
+    const hidden = await api("/api/tasks/shared-task", { cookie: person.cookie });
+    if (has(tasks, "shared-task") || hidden.status !== 404 || !has(projects, "shared-project")) {
+      fail("Project member can see an unassigned task");
+    }
   }
   const hiddenTasks = await api("/api/tasks", { cookie: c.cookie });
   const hiddenProjects = await api("/api/projects", { cookie: c.cookie });
   if (has(hiddenTasks, "shared-task") || has(hiddenProjects, "shared-project")) fail("Unassigned member can see the project");
+
+  const blockedEarly = await api("/api/tasks", {
+    method: "PUT",
+    cookie: b.cookie,
+    body: { ...task.data, status: "in_progress" },
+  });
+  if (blockedEarly.status === 200) fail("Unassigned project member updated the task");
+
+  const assigned = await api("/api/tasks", {
+    method: "PUT",
+    cookie: admin,
+    body: { ...task.data, assigneeIds: [a.id, b.id] },
+  });
+  if (assigned.status !== 200 || !assigned.data.assigneeIds.includes(a.id) || !assigned.data.assigneeIds.includes(b.id)) {
+    fail("Manager could not assign two people");
+  }
+  if (assigned.data.assigneeId) fail("Legacy assignee was kept");
+
+  for (const person of [a, b]) {
+    const tasks = await api("/api/tasks", { cookie: person.cookie });
+    const opened = await api("/api/tasks/shared-task", { cookie: person.cookie });
+    if (!has(tasks, "shared-task") || opened.status !== 200) fail("Assignee cannot see the task");
+  }
+  const stillHidden = await api("/api/tasks/shared-task", { cookie: c.cookie });
+  const stillHiddenList = await api("/api/tasks", { cookie: c.cookie });
+  if (stillHidden.status !== 404 || has(stillHiddenList, "shared-task")) fail("Unassigned member can see the task");
+
+  const sharedUpdate = await api("/api/tasks", {
+    method: "PUT",
+    cookie: b.cookie,
+    body: { ...assigned.data, status: "in_progress" },
+  });
+  if (sharedUpdate.status !== 200 || sharedUpdate.data.status !== "in_progress" || sharedUpdate.data.userId !== setup.data.user.id) {
+    fail("Assignee could not update the project task");
+  }
+
+  const reassign = await api("/api/tasks", {
+    method: "PUT",
+    cookie: b.cookie,
+    body: { ...assigned.data, assigneeIds: [c.id], status: "in_progress" },
+  });
+  if (reassign.status !== 200 || !reassign.data.assigneeIds.includes(a.id) || !reassign.data.assigneeIds.includes(b.id) || reassign.data.assigneeIds.includes(c.id)) {
+    fail("Assignee changed who the task is assigned to");
+  }
+  const afterReassign = await api("/api/tasks", { cookie: c.cookie });
+  if (has(afterReassign, "shared-task")) fail("Assignee shared the task with someone else");
 
   const personal = await api("/api/tasks", {
     method: "PUT",
@@ -118,11 +168,12 @@ async function main() {
       projectId: null, createdAt: now, updatedAt: now,
     },
   });
-  if (personal.status !== 200 || personal.data.userId !== a.id) fail("Personal task was not stored on the member");
+  if (personal.status !== 200 || personal.data.userId !== a.id || personal.data.createdBy !== a.id) fail("Personal task was not stored on the member");
   const managerTasks = await api("/api/tasks", { cookie: admin });
   if (!has(managerTasks, "personal-task") || !has(managerTasks, "shared-task")) fail("Manager cannot see a member task");
   const otherTasks = await api("/api/tasks", { cookie: b.cookie });
-  if (has(otherTasks, "personal-task")) fail("Another member can see a personal task");
+  const personalHidden = await api("/api/tasks/personal-task", { cookie: b.cookie });
+  if (has(otherTasks, "personal-task") || personalHidden.status !== 404) fail("Another member can see a personal task");
 
   const moved = await api("/api/tasks", {
     method: "PUT",
@@ -131,17 +182,26 @@ async function main() {
   });
   if (moved.status !== 200 || moved.data.status !== "done" || moved.data.userId !== a.id) fail("Member could not update their own task");
 
-  const sharedUpdate = await api("/api/tasks", {
+  const handed = await api("/api/tasks", {
     method: "PUT",
-    cookie: b.cookie,
-    body: { ...task.data, status: "in_progress" },
+    cookie: a.cookie,
+    body: {
+      id: "handed-task", title: "For Bilal", status: "todo", priority: "med",
+      projectId: null, assigneeIds: [b.id], createdAt: now, updatedAt: now,
+    },
   });
-  if (sharedUpdate.status !== 200 || sharedUpdate.data.userId !== setup.data.user.id) fail("Assigned member could not update the project task");
+  if (handed.status !== 200 || !handed.data.assigneeIds.includes(b.id)) fail("Creator could not assign someone");
+  const handedTo = await api("/api/tasks", { cookie: b.cookie });
+  const handedHidden = await api("/api/tasks", { cookie: c.cookie });
+  const handedManager = await api("/api/tasks", { cookie: admin });
+  if (!has(handedTo, "handed-task") || has(handedHidden, "handed-task") || !has(handedManager, "handed-task")) {
+    fail("A task created by a member was not limited to that member, the assignee, and the manager");
+  }
 
   const blocked = await api("/api/tasks", {
     method: "PUT",
     cookie: c.cookie,
-    body: { ...task.data, title: "Stolen" },
+    body: { ...assigned.data, title: "Stolen" },
   });
   if (blocked.status === 200) fail("Unassigned member updated the project task");
 

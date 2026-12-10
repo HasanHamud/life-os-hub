@@ -59,6 +59,10 @@ export async function putOne<T extends { id: string }>(store: string, value: T):
   return (await request("PUT", storePath(store), value)) as T;
 }
 
+export async function sprintAction(id: string, action: "start" | "close", body?: { moveTo: string | null }) {
+  return await request("POST", `/api/sprints/${encodeURIComponent(id)}/${action}`, body);
+}
+
 export async function delOne(store: string, id: string): Promise<void> {
   await request("DELETE", storePath(store, id));
 }

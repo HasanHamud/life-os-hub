@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TaskCard } from "@/components/tasks/TaskCard";
-import type { TaskStatus } from "@/core/types";
+import type { TaskStatus, WorkItemKind } from "@/core/types";
+import { kindOf, WORK_KINDS } from "@/core/sprints";
 import { Plus, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
@@ -27,7 +28,7 @@ const COLUMNS: TaskStatus[] = ["backlog", "todo", "in_progress", "blocked", "don
 function TasksPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { tasks, tags, projects, setTaskStatus } = useStore();
+  const { tasks, tags, projects, sprints, setTaskStatus } = useStore();
   const [query, setQuery] = useState("");
   const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [projectFilter, setProjectFilter] = useState<string>("");
@@ -36,6 +37,8 @@ function TasksPage() {
 
   const [showArchived, setShowArchived] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string>("");
+  const [sprintFilter, setSprintFilter] = useState<string>("");
+  const [kindFilter, setKindFilter] = useState<string>("");
 
   const allCategories = useMemo(
     () => Array.from(new Set(projects.map((p) => p.category).filter(Boolean) as string[])),
@@ -54,9 +57,15 @@ function TasksPage() {
         const proj = t.projectId ? projects.find((p) => p.id === t.projectId) : undefined;
         if (!proj || (proj.category ?? "") !== categoryFilter) return false;
       }
+      if (sprintFilter === "active") {
+        const active = sprints.find((sprint) => sprint.status === "active");
+        if (!active || t.sprintId !== active.id) return false;
+      } else if (sprintFilter === "none" && t.sprintId) return false;
+      else if (sprintFilter && sprintFilter !== "none" && t.sprintId !== sprintFilter) return false;
+      if (kindFilter && kindOf(t) !== kindFilter) return false;
       return true;
     });
-  }, [tasks, query, tagFilter, projectFilter, showArchived, categoryFilter, projects]);
+  }, [tasks, query, tagFilter, projectFilter, showArchived, categoryFilter, projects, sprintFilter, kindFilter, sprints]);
 
   const byStatus = (status: TaskStatus) => filtered.filter((t) => t.status === status);
 
@@ -97,6 +106,24 @@ function TasksPage() {
           <SelectContent>
             <SelectItem value="__all__">{t("tasks.allCategories")}</SelectItem>
             {allCategories.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={sprintFilter || "__all__"} onValueChange={(v) => setSprintFilter(v === "__all__" ? "" : v)}>
+          <SelectTrigger className="w-44"><SelectValue placeholder={t("tasks.allSprints")} /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="__all__">{t("tasks.allSprints")}</SelectItem>
+            <SelectItem value="active">{t("tasks.activeSprint")}</SelectItem>
+            <SelectItem value="none">{t("tasks.unscheduled")}</SelectItem>
+            {sprints.map((sprint) => <SelectItem key={sprint.id} value={sprint.id}>{sprint.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={kindFilter || "__all__"} onValueChange={(v) => setKindFilter(v === "__all__" ? "" : v)}>
+          <SelectTrigger className="w-36"><SelectValue placeholder={t("tasks.allKinds")} /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="__all__">{t("tasks.allKinds")}</SelectItem>
+            {(["story", "task", "bug"] as WorkItemKind[]).map((kind) => (
+              <SelectItem key={kind} value={kind}>{t(`kind.${kind}`)}</SelectItem>
+            ))}
           </SelectContent>
         </Select>
         <div className="flex flex-wrap gap-1">

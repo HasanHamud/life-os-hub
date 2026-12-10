@@ -11,6 +11,9 @@ const SESSION_MS = 14 * 24 * 60 * 60 * 1000;
 let dummyPassword = null;
 
 let db;
+let snapshotChain = Promise.resolve();
+let lastSnapshotStamp = null;
+let snapshotLockWarned = false;
 
 function candidateDataDirs() {
   if (process.platform === "win32") {
@@ -38,6 +41,112 @@ function getDbPath() {
   return path.join(getDataDir(), "life-os.db");
 }
 
+function getSnapshotPath() {
+  if (process.env.LIFE_OS_SNAPSHOT) return path.resolve(process.env.LIFE_OS_SNAPSHOT);
+  if (process.env.LIFE_OS_DB) return null;
+  return path.join(__dirname, "..", "data", "life-os.db");
+}
+
+function fileStamp(file) {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+function liveDbStamp() {
+  const dbPath = getDbPath();
+  return `${fileStamp(dbPath)}:${fileStamp(`${dbPath}-wal`)}`;
+}
+
+function removeSidecars(file) {
+  for (const suffix of ["-wal", "-shm", "-journal"]) {
+    try {
+      fs.rmSync(file + suffix, { force: true });
+    } catch {}
+  }
+}
+
+function replaceSnapshot(tmp, dest) {
+  try {
+    fs.renameSync(tmp, dest);
+    return;
+  } catch (renameError) {
+    if (!fs.existsSync(dest)) throw renameError;
+    const bak = `${dest}.bak`;
+    try {
+      if (fs.existsSync(bak)) fs.rmSync(bak, { force: true });
+      fs.renameSync(dest, bak);
+      fs.renameSync(tmp, dest);
+      try { fs.rmSync(bak, { force: true }); } catch {}
+      return;
+    } catch (error) {
+      if (!fs.existsSync(dest) && fs.existsSync(bak)) {
+        try { fs.renameSync(bak, dest); } catch {}
+      }
+      const code = error.code || renameError.code;
+      if (code === "EBUSY" || code === "EPERM" || code === "EACCES") {
+        const locked = new Error(`Could not refresh ${dest}. Close the SQLite tool and the next refresh will try again.`);
+        locked.code = "SNAPSHOT_LOCKED";
+        throw locked;
+      }
+      throw error;
+    }
+  }
+}
+
+async function writeSnapshotNow(options = {}) {
+  const dest = getSnapshotPath();
+  if (!dest) return { skipped: true };
+  if (!db) throw new Error("Database is not open");
+
+  const stamp = liveDbStamp();
+  if (!options.force && options.ifChanged && stamp === lastSnapshotStamp) {
+    return { unchanged: true, path: dest };
+  }
+
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.tmp`;
+  removeSidecars(tmp);
+  fs.rmSync(tmp, { force: true });
+
+  try {
+    await db.backup(tmp);
+    const copy = new Database(tmp);
+    try {
+      const mode = copy.pragma("journal_mode = DELETE", { simple: true });
+      if (mode !== "delete") throw new Error(`Snapshot journal mode is ${mode}`);
+    } finally {
+      copy.close();
+    }
+    removeSidecars(tmp);
+    replaceSnapshot(tmp, dest);
+    removeSidecars(dest);
+  } catch (error) {
+    removeSidecars(tmp);
+    fs.rmSync(tmp, { force: true });
+    if (error && error.code === "SNAPSHOT_LOCKED") {
+      if (!snapshotLockWarned) {
+        console.warn(`[database] ${error.message}`);
+        snapshotLockWarned = true;
+      }
+      return { locked: true, path: dest };
+    }
+    throw error;
+  }
+
+  snapshotLockWarned = false;
+  lastSnapshotStamp = stamp;
+  return { path: dest };
+}
+
+function writeSnapshot(options) {
+  const run = snapshotChain.then(() => writeSnapshotNow(options));
+  snapshotChain = run.then(() => {}, () => {});
+  return run;
+}
+
 function assertStore(store) {
   if (!TABLES.includes(store)) throw new Error("Unknown store");
 }
@@ -47,7 +156,7 @@ function assertIdent(name) {
 }
 
 const TABLES = [
-  "tasks", "projects", "goals", "sessions", "tags", "logs", "settings",
+  "tasks", "workLogs", "projects", "milestones", "sprints", "goals", "sessions", "tags", "logs", "settings",
   "accounts", "transactions", "categories", "budgets", "savingsGoals", "notes",
   "concepts", "insights", "problems", "learningSessions", "rotationEntries",
   "weeklyPlans", "weekTemplates", "snapshots",
@@ -70,10 +179,21 @@ const TABLE_SCHEMAS = {
     parentTaskId text,
     dependsOnIds text default '[]',
     assigneeId text,
+    assigneeIds text default '[]',
     recurrence text,
     recurrenceParentId text,
     archived integer default 0,
     completedAt real,
+    createdAt real not null,
+    updatedAt real not null
+  )`,
+  workLogs: `create table if not exists workLogs (
+    id text primary key,
+    taskId text not null,
+    date text not null,
+    content text not null default '',
+    minutes integer,
+    authorId text,
     createdAt real not null,
     updatedAt real not null
   )`,
@@ -85,7 +205,38 @@ const TABLE_SCHEMAS = {
     category text,
     managerId text,
     archived integer default 0,
-    createdAt real not null
+    createdAt real not null,
+    icon text,
+    startDate real,
+    targetDate real,
+    pinned integer default 0,
+    milestones text
+  )`,
+  milestones: `create table if not exists milestones (
+    id text primary key,
+    projectId text not null,
+    title text not null default '',
+    date real,
+    done integer default 0,
+    doneAt real,
+    sprintId text,
+    points integer,
+    createdAt real not null,
+    updatedAt real not null
+  )`,
+  sprints: `create table if not exists sprints (
+    id text primary key,
+    name text not null default 'Sprint',
+    goal text,
+    startDate real not null,
+    endDate real not null,
+    status text not null default 'planned',
+    startedAt real,
+    closedAt real,
+    commitment text,
+    scopeLog text,
+    createdAt real not null,
+    updatedAt real not null
   )`,
   goals: `create table if not exists goals (
     id text primary key,
@@ -134,7 +285,8 @@ const TABLE_SCHEMAS = {
     workdayStart integer not null default 8,
     workdayEnd integer not null default 20,
     baseCurrency text not null default 'USD',
-    usdToLbpRate real not null default 90000
+    usdToLbpRate real not null default 90000,
+    projectCategories text
   )`,
   accounts: `create table if not exists accounts (
     id text primary key,
@@ -326,6 +478,9 @@ function openAt(dbPath) {
   if (!settingsColumns.some((column) => column.name === "financeEnabled")) {
     db.exec("alter table settings add column financeEnabled integer not null default 0");
   }
+  if (!settingsColumns.some((column) => column.name === "projectCategories")) {
+    db.exec("alter table settings add column projectCategories text");
+  }
 
   db.exec(`create table if not exists app_config (
     key text primary key,
@@ -371,6 +526,38 @@ function openAt(dbPath) {
   if (!taskColumns.some((column) => column.name === "createdBy")) {
     db.exec("alter table tasks add column createdBy text");
   }
+  if (!taskColumns.some((column) => column.name === "assigneeIds")) {
+    db.exec("alter table tasks add column assigneeIds text");
+  }
+  const legacyAssignees = db.prepare(
+    `select id, assigneeId from tasks
+     where assigneeId is not null and assigneeId != ''
+       and (assigneeIds is null or assigneeIds = '' or assigneeIds = '[]')`
+  ).all();
+  const writeAssignees = db.prepare("update tasks set assigneeIds = ? where id = ?");
+  for (const legacy of legacyAssignees) {
+    writeAssignees.run(JSON.stringify([legacy.assigneeId]), legacy.id);
+  }
+  db.prepare(
+    "update tasks set createdBy = userId where (createdBy is null or createdBy = '') and userId is not null"
+  ).run();
+  const taskColumnsAfter = db.prepare("pragma table_info(tasks)").all();
+  if (!taskColumnsAfter.some((column) => column.name === "kind")) {
+    db.exec("alter table tasks add column kind text not null default 'task'");
+  }
+  if (!taskColumnsAfter.some((column) => column.name === "sprintId")) {
+    db.exec("alter table tasks add column sprintId text");
+  }
+  if (!taskColumnsAfter.some((column) => column.name === "points")) {
+    db.exec("alter table tasks add column points integer");
+  }
+  if (!db.prepare("select value from app_config where key = ?").get("task_kinds_backfilled")) {
+    db.prepare(
+      "update tasks set kind = 'subtask' where parentTaskId is not null and parentTaskId != ''"
+    ).run();
+    db.prepare("update tasks set kind = 'task' where kind is null or kind = ''").run();
+    db.prepare("insert into app_config (key, value) values ('task_kinds_backfilled', '1')").run();
+  }
   const projectColumns = db.prepare("pragma table_info(projects)").all();
   if (!projectColumns.some((column) => column.name === "managerId")) {
     db.exec("alter table projects add column managerId text");
@@ -378,6 +565,19 @@ function openAt(dbPath) {
   if (!projectColumns.some((column) => column.name === "memberIds")) {
     db.exec("alter table projects add column memberIds text");
   }
+  const projectFields = [
+    ["icon", "text"],
+    ["startDate", "real"],
+    ["targetDate", "real"],
+    ["pinned", "integer default 0"],
+    ["milestones", "text"],
+  ];
+  for (const [name, type] of projectFields) {
+    if (!projectColumns.some((column) => column.name === name)) {
+      db.exec(`alter table projects add column ${name} ${type}`);
+    }
+  }
+  promoteStoredMilestones();
 
   const logColumns = db.prepare("pragma table_info(logs)").all();
   if (!logColumns.some((column) => column.name === "relatedTaskIds")) {
@@ -419,6 +619,49 @@ function openAt(dbPath) {
     createdAt real not null
   )`);
   db.exec("create index if not exists notifications_user on notifications (userId, createdAt)");
+
+  db.exec(`create table if not exists timesheet_policies (
+    id text primary key,
+    expectedHoursPerDay real not null default 8,
+    weekHolidays text not null default '[]',
+    updatedAt real not null
+  )`);
+  db.exec(`create table if not exists timesheet_vacations (
+    id text primary key,
+    userId text not null,
+    date text not null,
+    note text not null default '',
+    createdAt real not null,
+    unique (userId, date)
+  )`);
+  db.exec(`create table if not exists timesheet_entries (
+    id text primary key,
+    userId text not null,
+    date text not null,
+    startHour integer,
+    startMinute integer,
+    endHour integer,
+    endMinute integer,
+    breakHours real not null default 0,
+    breakSet integer not null default 0,
+    notes text not null default '',
+    transportation real,
+    updatedAt real not null,
+    unique (userId, date)
+  )`);
+  db.exec("create index if not exists timesheet_entries_user_date on timesheet_entries (userId, date)");
+  db.exec("create index if not exists timesheet_vacations_user_date on timesheet_vacations (userId, date)");
+  const timesheetEntryColumns = db.prepare("pragma table_info(timesheet_entries)").all();
+  if (!timesheetEntryColumns.some((column) => column.name === "startMinute")) {
+    db.exec("alter table timesheet_entries add column startMinute integer");
+  }
+  if (!timesheetEntryColumns.some((column) => column.name === "endMinute")) {
+    db.exec("alter table timesheet_entries add column endMinute integer");
+  }
+  if (!timesheetEntryColumns.some((column) => column.name === "breakSet")) {
+    db.exec("alter table timesheet_entries add column breakSet integer not null default 0");
+  }
+
   pruneActivity();
 
   return db;
@@ -594,6 +837,74 @@ function cleanMemberIds(value) {
   return [...new Set(value.filter((id) => typeof id === "string" && id))];
 }
 
+function cleanMilestones(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const item of value.slice(0, 50)) {
+    if (!item || typeof item !== "object") continue;
+    const title = String(item.title || "").trim().slice(0, 200);
+    if (!title) continue;
+    const date = Number(item.date);
+    const milestone = {
+      id: typeof item.id === "string" && item.id ? item.id.slice(0, 80) : crypto.randomUUID(),
+      title,
+      done: !!item.done,
+    };
+    if (Number.isFinite(date)) milestone.date = date;
+    out.push(milestone);
+  }
+  return out;
+}
+
+function optionalProjectTime(value, provided, fallback) {
+  if (!provided) return fallback ?? null;
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function taskAssignees(row) {
+  if (!row) return [];
+  let ids = row.assigneeIds;
+  if (typeof ids === "string") {
+    try { ids = JSON.parse(ids); } catch { ids = []; }
+  }
+  if (!Array.isArray(ids)) ids = [];
+  ids = [...new Set(ids.filter((id) => typeof id === "string" && id))];
+  if (ids.length) return ids;
+  return row.assigneeId ? [row.assigneeId] : [];
+}
+
+function cleanAssigneeIds(value) {
+  if (!Array.isArray(value)) return [];
+  const unique = [...new Set(value.filter((id) => typeof id === "string" && id))];
+  if (!unique.length) return [];
+  const known = new Set(
+    db.prepare(`select id from users where id in (${unique.map(() => "?").join(",")})`).all(...unique).map((row) => row.id)
+  );
+  return unique.filter((id) => known.has(id));
+}
+
+function taskDirectlyVisible(row) {
+  if (!row) return false;
+  const userId = currentUserId();
+  if (managerView()) {
+    if (row.userId === userId) return true;
+    return memberAccountIds().includes(row.userId);
+  }
+  if (row.createdBy === userId) return true;
+  return taskAssignees(row).includes(userId);
+}
+
+function taskVisible(row) {
+  if (taskDirectlyVisible(row)) return true;
+  if (!row || !row.parentTaskId) return false;
+  const parent = db.prepare("select * from tasks where id = ?").get(row.parentTaskId);
+  if (!parent || !taskDirectlyVisible(parent)) return false;
+  if (row.userId !== parent.userId && row.projectId !== parent.projectId) return false;
+  return true;
+}
+
 function memberAccountIds() {
   return db.prepare("select id from users where role = 'member'").all().map((row) => row.id);
 }
@@ -626,21 +937,9 @@ function visibleProjectRows() {
 
 function visibleTaskRows() {
   const userId = currentUserId();
-  const owned = db.prepare("select * from tasks where userId = ?").all(userId);
-  let extra = [];
-  if (managerView()) {
-    extra = rowsByUserIds("tasks", memberAccountIds());
-  } else {
-    const projectIds = visibleProjectRows()
-      .filter((project) => project.userId !== userId)
-      .map((project) => project.id);
-    if (projectIds.length) {
-      extra = db.prepare(
-        `select * from tasks where projectId in (${projectIds.map(() => "?").join(",")})`
-      ).all(...projectIds);
-    }
-  }
-  const rows = owned.concat(extra);
+  const rows = managerView()
+    ? db.prepare("select * from tasks where userId = ?").all(userId).concat(rowsByUserIds("tasks", memberAccountIds()))
+    : db.prepare("select * from tasks").all().filter((row) => taskDirectlyVisible(row));
   const seen = new Set(rows.map((row) => row.id));
   const parents = new Map(rows.map((row) => [row.id, row]));
   const parentIds = [...seen];
@@ -659,20 +958,37 @@ function visibleTaskRows() {
   return dedupeRows(rows);
 }
 
+function visibleWorkLogRows() {
+  const ids = visibleTaskRows().map((row) => row.id);
+  if (!ids.length) return [];
+  const rows = db.prepare(
+    `select * from workLogs where taskId in (${ids.map(() => "?").join(",")})`
+  ).all(...ids);
+  return dedupeRows(rows);
+}
+
 function canWriteTask(row) {
   if (!row) return false;
   if (actorIsAdmin()) return true;
-  const actor = currentActorId();
-  if (row.userId === actor || row.userId === currentUserId()) return true;
-  if (!row.projectId) return false;
-  const project = db.prepare("select * from projects where id = ?").get(row.projectId);
-  return !!project && (project.userId === actor || assignedMembers(project).includes(actor));
+  return taskVisible(row);
 }
 
-function notifyShare(store, row) {
+function shareTask(ids, task) {
+  if (!task) return;
+  if (task.userId) ids.add(task.userId);
+  if (task.createdBy) ids.add(task.createdBy);
+  for (const id of taskAssignees(task)) ids.add(id);
+}
+
+function notifyShare(store, row, previous) {
   const scoped = userScope.getStore();
   if (scoped && scoped.quiet) return;
-  if (store !== "tasks" && store !== "projects") return;
+  if (store === "sprints" || store === "milestones") {
+    const ids = db.prepare("select id from users where active = 1").all().map((user) => user.id);
+    emitWorkspace({ type: "changed", userIds: ids });
+    return;
+  }
+  if (store !== "tasks" && store !== "projects" && store !== "workLogs") return;
   const ids = new Set();
   if (row.userId) ids.add(row.userId);
   for (const admin of db.prepare("select id from users where role = 'admin' and active = 1").all()) {
@@ -682,14 +998,12 @@ function notifyShare(store, row) {
     for (const id of assignedMembers(row)) ids.add(id);
   }
   if (store === "tasks") {
-    if (row.createdBy) ids.add(row.createdBy);
-    if (row.projectId) {
-      const project = db.prepare("select * from projects where id = ?").get(row.projectId);
-      if (project) {
-        if (project.userId) ids.add(project.userId);
-        for (const id of assignedMembers(project)) ids.add(id);
-      }
-    }
+    shareTask(ids, row);
+    if (previous) shareTask(ids, previous);
+  }
+  if (store === "workLogs") {
+    if (row.authorId) ids.add(row.authorId);
+    shareTask(ids, db.prepare("select * from tasks where id = ?").get(row.taskId));
   }
   emitWorkspace({ type: "changed", userIds: [...ids] });
 }
@@ -699,6 +1013,9 @@ function getAll(store, ownedOnly = false) {
   if (viewingOtherFinance() && FINANCE_STORES.includes(store)) return [];
   if (!ownedOnly && store === "projects") return visibleProjectRows();
   if (!ownedOnly && store === "tasks") return visibleTaskRows();
+  if (!ownedOnly && store === "workLogs") return visibleWorkLogRows();
+  if (!ownedOnly && store === "sprints") return allSprintRows();
+  if (!ownedOnly && store === "milestones") return visibleMilestoneRows();
   const rows = db.prepare(`select * from ${store} where userId = ?`).all(currentUserId()).map(parseRow);
   return store === "snapshots" ? rows.map(redactSnapshot) : rows;
 }
@@ -708,8 +1025,378 @@ function getOne(store, id) {
   denyOtherFinance(store);
   if (store === "projects") return visibleProjectRows().find((row) => row.id === id);
   if (store === "tasks") return visibleTaskRows().find((row) => row.id === id);
+  if (store === "workLogs") return visibleWorkLogRows().find((row) => row.id === id);
+  if (store === "sprints") {
+    const sprint = db.prepare("select * from sprints where id = ?").get(id);
+    return sprint ? parseRow(sprint) : undefined;
+  }
+  if (store === "milestones") return visibleMilestoneRows().find((row) => row.id === id);
   const row = db.prepare(`select * from ${store} where id = ? and userId = ?`).get(ownedId(store, id), currentUserId());
   return row ? redactSnapshot(parseRow(row)) : undefined;
+}
+
+function workLogMinutes(value) {
+  if (value === "" || value == null) return null;
+  if (typeof value !== "number" && typeof value !== "string") throw new Error("Minutes must be zero or more");
+  const minutes = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(minutes) || !Number.isInteger(minutes) || minutes < 0) {
+    throw new Error("Minutes must be zero or more");
+  }
+  return minutes;
+}
+
+function cleanWorkLog(value, existing) {
+  const taskId = typeof value.taskId === "string" ? value.taskId : "";
+  const task = taskId ? db.prepare("select * from tasks where id = ?").get(taskId) : undefined;
+  if (!task || !canWriteTask(task)) throw new Error("Not found");
+  if (existing) {
+    const previous = existing.taskId
+      ? db.prepare("select * from tasks where id = ?").get(existing.taskId)
+      : undefined;
+    if (!previous || !canWriteTask(previous)) throw new Error("Not found");
+  }
+  const content = String(value.content ?? "").trim();
+  if (!content) throw new Error("Write what you did");
+  dayStart(value.date);
+  return {
+    taskId: task.id,
+    userId: task.userId,
+    date: String(value.date),
+    content,
+    minutes: workLogMinutes(value.minutes),
+    authorId: existing ? (existing.authorId || null) : currentActorId(),
+    createdAt: existing
+      ? existing.createdAt
+      : (Number.isFinite(Number(value.createdAt)) ? Number(value.createdAt) : Date.now()),
+    updatedAt: Date.now(),
+  };
+}
+
+function cleanProjectCategories(value) {
+  if (!Array.isArray(value)) return null;
+  const seen = new Set();
+  const categories = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const name = typeof item.name === "string" ? item.name.trim().slice(0, 80) : "";
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const icon = typeof item.icon === "string" && item.icon.trim() ? item.icon.trim().slice(0, 40) : "Tag";
+    const color = typeof item.color === "string" && item.color.trim() ? item.color.trim().slice(0, 20) : "#c8a890";
+    categories.push({ name, icon, color, ...(item.managed === true ? { managed: true } : {}) });
+    if (categories.length >= 100) break;
+  }
+  return categories;
+}
+
+const DEFAULT_MANAGED_CATEGORY = { name: "Work", icon: "Briefcase", color: "#d4a574" };
+const MANAGED_CATEGORY_KEY = "managedProjectCategory";
+const LEGACY_PERSONAL_CATEGORIES = ["freelance", "personal", "studies", "university"];
+
+function categoryKey(name) {
+  return String(name || "").trim().toLowerCase();
+}
+
+function readAppConfig(key) {
+  const row = db.prepare("select value from app_config where key = ?").get(key);
+  return row ? row.value : null;
+}
+
+function writeAppConfig(key, value) {
+  db.prepare(
+    "insert into app_config (key, value) values (?, ?) on conflict(key) do update set value = excluded.value"
+  ).run(key, value);
+}
+
+function officialCategory() {
+  const raw = readAppConfig(MANAGED_CATEGORY_KEY);
+  let parsed = null;
+  if (raw) {
+    try { parsed = JSON.parse(raw); } catch { parsed = null; }
+  }
+  const name = parsed && typeof parsed.name === "string" ? parsed.name.trim().slice(0, 80) : "";
+  return {
+    name: name || DEFAULT_MANAGED_CATEGORY.name,
+    icon: parsed && typeof parsed.icon === "string" && parsed.icon.trim()
+      ? parsed.icon.trim().slice(0, 40)
+      : DEFAULT_MANAGED_CATEGORY.icon,
+    color: parsed && typeof parsed.color === "string" && parsed.color.trim()
+      ? parsed.color.trim().slice(0, 20)
+      : DEFAULT_MANAGED_CATEGORY.color,
+    managed: true,
+  };
+}
+
+function parseStoredCategories(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "string" || !value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function untouchedLegacyList(categories, userId) {
+  if (!Array.isArray(categories) || categories.length !== 5) return false;
+  const names = new Set(categories.map((item) => categoryKey(item && item.name)));
+  if (names.size !== 5 || !names.has("work")) return false;
+  if (!LEGACY_PERSONAL_CATEGORIES.every((name) => names.has(name))) return false;
+  const used = db.prepare("select category from projects where userId = ?").all(userId);
+  return !used.some((row) => LEGACY_PERSONAL_CATEGORIES.includes(categoryKey(row.category)));
+}
+
+function managedNameTaken(name, previousName) {
+  const target = categoryKey(name);
+  const previous = categoryKey(previousName);
+  if (!target || target === previous) return false;
+  const rows = db.prepare("select projectCategories from settings").all();
+  for (const row of rows) {
+    const list = parseStoredCategories(row.projectCategories);
+    if (list.some((item) => item && !item.managed && categoryKey(item.name) === target)) return true;
+  }
+  const project = db.prepare(
+    "select id from projects where category is not null and lower(category) = ? and lower(category) != ? limit 1"
+  ).get(target, previous);
+  return !!project;
+}
+
+function personalCategories(list, officialName) {
+  const personal = [];
+  const seen = new Set([categoryKey(officialName)]);
+  for (const item of list) {
+    if (!item || item.managed) continue;
+    const name = typeof item.name === "string" ? item.name.trim().slice(0, 80) : "";
+    const key = categoryKey(name);
+    if (!name || seen.has(key)) continue;
+    seen.add(key);
+    personal.push({
+      name,
+      icon: typeof item.icon === "string" && item.icon.trim() ? item.icon.trim().slice(0, 40) : "Tag",
+      color: typeof item.color === "string" && item.color.trim() ? item.color.trim().slice(0, 20) : "#c8a890",
+    });
+  }
+  return personal;
+}
+
+function applyOfficialToAll(category, previousName) {
+  const rows = db.prepare("select id, projectCategories from settings").all();
+  const next = { name: category.name, icon: category.icon, color: category.color, managed: true };
+  const previous = categoryKey(previousName);
+  for (const row of rows) {
+    const personal = personalCategories(parseStoredCategories(row.projectCategories), next.name)
+      .filter((item) => categoryKey(item.name) !== previous);
+    db.prepare("update settings set projectCategories = ? where id = ?").run(JSON.stringify([next, ...personal]), row.id);
+  }
+}
+
+function mergeProjectCategories(value, userId, allowRename) {
+  const official = officialCategory();
+  let cleaned = cleanProjectCategories(value) || [];
+  if (untouchedLegacyList(cleaned, userId)) {
+    cleaned = cleaned.filter((item) => item.managed === true);
+  }
+  const incomingManaged = cleaned.find((item) => item.managed);
+  let next = { ...official };
+  if (allowRename && incomingManaged && categoryKey(incomingManaged.name) !== categoryKey(official.name)) {
+    if (managedNameTaken(incomingManaged.name, official.name)) throw new Error("That category already exists");
+    next = {
+      name: incomingManaged.name,
+      icon: incomingManaged.icon || official.icon,
+      color: incomingManaged.color || official.color,
+      managed: true,
+    };
+    writeAppConfig(MANAGED_CATEGORY_KEY, JSON.stringify({ name: next.name, icon: next.icon, color: next.color }));
+    db.prepare("update projects set category = ? where lower(category) = ?").run(next.name, categoryKey(official.name));
+    applyOfficialToAll(next, official.name);
+  }
+  return [{ name: next.name, icon: next.icon, color: next.color, managed: true }, ...personalCategories(cleaned, next.name)];
+}
+
+const WORK_KINDS = new Set(["story", "task", "subtask", "bug"]);
+
+function fail(message, status) {
+  const error = new Error(message);
+  error.status = status || 400;
+  return error;
+}
+
+function parseJsonList(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string" && value) {
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function cleanPoints(value) {
+  if (value == null || value === "") return null;
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(n, 999);
+}
+
+function normalizeKind(value, existingKind) {
+  if (WORK_KINDS.has(value)) return value;
+  if (WORK_KINDS.has(existingKind)) return existingKind;
+  return "task";
+}
+
+function recurrenceOf(row) {
+  if (!row) return null;
+  let rec = row.recurrence;
+  if (typeof rec === "string") {
+    try { rec = JSON.parse(rec); } catch { rec = null; }
+  }
+  return rec && typeof rec === "object" ? rec : null;
+}
+
+function isRecurringTemplate(row) {
+  const rec = recurrenceOf(row);
+  return !!(rec && rec.freq && rec.freq !== "none" && !row.recurrenceParentId);
+}
+
+function promoteMilestoneList(projectId, userId, items, createdAt) {
+  if (!projectId || !Array.isArray(items)) return;
+  const exists = db.prepare("select id from milestones where id = ?");
+  const insert = db.prepare(
+    `insert into milestones
+      (id, projectId, title, date, done, doneAt, sprintId, points, createdAt, updatedAt, userId)
+     values (?, ?, ?, ?, ?, null, null, null, ?, ?, ?)`
+  );
+  const now = Date.now();
+  for (const item of items.slice(0, 50)) {
+    if (!item || typeof item !== "object") continue;
+    const title = String(item.title || "").trim().slice(0, 200);
+    if (!title) continue;
+    const id = typeof item.id === "string" && item.id ? item.id.slice(0, 80) : crypto.randomUUID();
+    if (exists.get(id)) continue;
+    const date = Number(item.date);
+    insert.run(
+      id,
+      projectId,
+      title,
+      Number.isFinite(date) ? date : null,
+      item.done ? 1 : 0,
+      createdAt || now,
+      now,
+      userId || null,
+    );
+  }
+}
+
+function promoteStoredMilestones() {
+  if (db.prepare("select value from app_config where key = ?").get("milestones_promoted")) return;
+  const projects = db.prepare("select id, userId, milestones, createdAt from projects").all();
+  for (const project of projects) {
+    promoteMilestoneList(project.id, project.userId, parseJsonList(project.milestones), project.createdAt);
+  }
+  db.prepare("insert into app_config (key, value) values ('milestones_promoted', '1')").run();
+}
+
+function allSprintRows() {
+  return dedupeRows(db.prepare("select * from sprints order by startDate asc").all());
+}
+
+function visibleMilestoneRows() {
+  const projectIds = new Set(visibleProjectRows().map((row) => row.id));
+  if (!projectIds.size) return [];
+  return dedupeRows(
+    db.prepare("select * from milestones").all().filter((row) => projectIds.has(row.projectId))
+  );
+}
+
+function appendScope(sprintId, entry) {
+  if (!sprintId) return;
+  const sprint = db.prepare("select id, status, scopeLog from sprints where id = ?").get(sprintId);
+  if (!sprint || sprint.status !== "active") return;
+  const log = parseJsonList(sprint.scopeLog);
+  log.push(entry);
+  db.prepare("update sprints set scopeLog = ?, updatedAt = ? where id = ?")
+    .run(JSON.stringify(log), entry.at, sprintId);
+}
+
+function trackScope(itemType, existing, row) {
+  const before = existing?.sprintId || null;
+  const after = row.sprintId || null;
+  const beforePoints = cleanPoints(existing?.points);
+  const afterPoints = cleanPoints(row.points);
+  const beforeDone = itemType === "task" ? existing?.status === "done" : !!(existing && existing.done);
+  const afterDone = itemType === "task" ? row.status === "done" : !!row.done;
+  const now = Date.now();
+  const base = { at: now, itemType, itemId: row.id };
+  if (before && before !== after) {
+    appendScope(before, { ...base, action: "remove", points: beforePoints });
+  }
+  if (after && before !== after) {
+    appendScope(after, { ...base, action: "add", points: afterPoints });
+    if (afterDone) appendScope(after, { ...base, action: "complete", points: afterPoints });
+  } else if (after) {
+    if (beforePoints !== afterPoints) {
+      appendScope(after, { ...base, action: "repoint", points: afterPoints });
+    }
+    if (beforeDone !== afterDone) {
+      appendScope(after, { ...base, action: afterDone ? "complete" : "reopen", points: afterPoints });
+    }
+  }
+}
+
+function closedSprintId(sprintId) {
+  if (!sprintId) return false;
+  const sprint = db.prepare("select status from sprints where id = ?").get(sprintId);
+  return !!(sprint && sprint.status === "closed");
+}
+
+function assignSprint(nextId, previousId) {
+  const next = nextId || null;
+  const previous = previousId || null;
+  if (closedSprintId(previous) || closedSprintId(next)) {
+    if (next !== previous) throw fail("Sprint is closed", 400);
+    return previous;
+  }
+  if (!next) return null;
+  const sprint = db.prepare("select id, status from sprints where id = ?").get(next);
+  if (!sprint) throw fail("Unknown sprint", 400);
+  return sprint.id;
+}
+
+function assertKindShape(row) {
+  const kind = row.kind;
+  const parentId = row.parentTaskId || null;
+  if (kind === "story" && parentId) throw fail("A story cannot have a parent", 400);
+  if (kind === "subtask" && !parentId) throw fail("A subtask needs a parent", 400);
+  if (parentId) {
+    if (parentId === row.id) throw fail("Not found", 404);
+    const parent = db.prepare("select * from tasks where id = ?").get(parentId);
+    if (!parent || !taskVisible(parent)) throw fail("Not found", 404);
+    const parentKind = normalizeKind(parent.kind);
+    if ((kind === "task" || kind === "bug") && parentKind !== "story") {
+      throw fail("A task or bug can only sit under a story", 400);
+    }
+    if (kind === "subtask" && !["story", "task", "bug"].includes(parentKind)) {
+      throw fail("A subtask cannot sit under another subtask", 400);
+    }
+  }
+  const children = db.prepare("select kind from tasks where parentTaskId = ?").all(row.id);
+  if (kind === "subtask" && children.length) throw fail("A subtask cannot contain other items", 400);
+  if (kind !== "story" && children.some((child) => child.kind === "task" || child.kind === "bug")) {
+    throw fail("Only a story can contain a task or a bug", 400);
+  }
+}
+
+function canEditProject(project) {
+  if (!project) return false;
+  if (actorIsAdmin()) return true;
+  const actor = currentActorId();
+  return project.userId === actor || assignedMembers(project).includes(actor);
 }
 
 function putOne(store, value) {
@@ -724,13 +1411,19 @@ function putOne(store, value) {
       const current = db.prepare("select financeEnabled from settings where id = ?").get(userId);
       if (current) row.financeEnabled = current.financeEnabled;
     }
+    if (Array.isArray(value.projectCategories)) {
+      const allowRename = actorIsAdmin() && currentActorId() === currentUserId();
+      row.projectCategories = mergeProjectCategories(value.projectCategories, userId, allowRename);
+    } else {
+      delete row.projectCategories;
+    }
   }
   if (store === "logs") {
     delete row.adminNote;
     delete row.adminNoteAt;
     delete row.adminNoteBy;
   }
-  const existing = (store === "tasks" || store === "logs" || store === "projects")
+  const existing = (store === "tasks" || store === "logs" || store === "projects" || store === "workLogs" || store === "sprints" || store === "milestones")
     ? db.prepare(`select * from ${store} where id = ?`).get(row.id)
     : db.prepare(`select userId from ${store} where id = ?`).get(row.id);
   if (store === "projects") {
@@ -748,15 +1441,106 @@ function putOne(store, value) {
       row.memberIds = [];
       row.managerId = null;
     }
+    const has = (key) => Object.prototype.hasOwnProperty.call(value, key);
+    row.icon = has("icon")
+      ? (typeof value.icon === "string" && value.icon.trim() ? value.icon.trim().slice(0, 40) : null)
+      : (existing?.icon ?? null);
+    row.startDate = optionalProjectTime(value.startDate, has("startDate"), existing?.startDate);
+    row.targetDate = optionalProjectTime(value.targetDate, has("targetDate"), existing?.targetDate);
+    row.pinned = has("pinned") ? (value.pinned ? 1 : 0) : (existing?.pinned ? 1 : 0);
+    if (has("milestones")) promoteMilestoneList(row.id, row.userId, value.milestones, existing?.createdAt);
+    row.milestones = existing?.milestones ?? null;
+  }
+  if (store === "sprints") {
+    if (!managerView()) throw fail("Forbidden", 403);
+    row.userId = existing?.userId || userId;
+    row.name = String(value.name || existing?.name || "Sprint").trim().slice(0, 120) || "Sprint";
+    row.goal = typeof value.goal === "string" && value.goal.trim() ? value.goal.trim().slice(0, 500) : null;
+    const start = Number(value.startDate);
+    const end = Number(value.endDate);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) throw fail("Pick a valid date range", 400);
+    row.createdAt = existing?.createdAt || Date.now();
+    row.updatedAt = Date.now();
+    if (!existing) {
+      row.startDate = start;
+      row.endDate = end;
+      const quiet = !!(userScope.getStore() && userScope.getStore().quiet);
+      const imported = quiet && ["planned", "active", "closed"].includes(value.status);
+      row.status = imported ? value.status : "planned";
+      row.startedAt = imported ? (value.startedAt ?? null) : null;
+      row.closedAt = imported ? (value.closedAt ?? null) : null;
+      row.commitment = imported ? (value.commitment ?? null) : null;
+      row.scopeLog = imported ? (value.scopeLog ?? null) : null;
+    } else if (existing.status === "closed") {
+      row.startDate = existing.startDate;
+      row.endDate = existing.endDate;
+      row.status = "closed";
+      row.startedAt = existing.startedAt ?? null;
+      row.closedAt = existing.closedAt ?? null;
+      row.commitment = existing.commitment ?? null;
+      row.scopeLog = existing.scopeLog ?? null;
+    } else {
+      row.startDate = start;
+      row.endDate = end;
+      row.status = existing.status || "planned";
+      row.startedAt = existing.startedAt ?? null;
+      row.closedAt = existing.closedAt ?? null;
+      row.commitment = existing.commitment ?? null;
+      row.scopeLog = existing.scopeLog ?? null;
+    }
+  }
+  if (store === "milestones") {
+    const project = value.projectId ? db.prepare("select * from projects where id = ?").get(value.projectId) : null;
+    if (!project || !canEditProject(project)) throw fail("Not found", 404);
+    row.userId = existing?.userId || project.userId;
+    row.projectId = project.id;
+    row.title = String(value.title || "").trim().slice(0, 200);
+    if (!row.title) throw fail("Title is required", 400);
+    const has = (key) => Object.prototype.hasOwnProperty.call(value, key);
+    row.date = has("date") ? optionalProjectTime(value.date, true, null) : (existing?.date ?? null);
+    const done = has("done") ? !!value.done : !!(existing && existing.done);
+    row.done = done ? 1 : 0;
+    row.doneAt = done ? (existing?.done ? (existing.doneAt || Date.now()) : Date.now()) : null;
+    row.createdAt = existing?.createdAt || Date.now();
+    row.updatedAt = Date.now();
+    const previousSprint = existing?.sprintId || null;
+    if (closedSprintId(previousSprint)) {
+      if (managerView()) {
+        const requestedSprint = has("sprintId") ? (value.sprintId || null) : previousSprint;
+        const requestedPoints = has("points") ? cleanPoints(value.points) : cleanPoints(existing?.points);
+        if ((requestedSprint || null) !== previousSprint || requestedPoints !== cleanPoints(existing?.points)) {
+          throw fail("Sprint is closed", 400);
+        }
+      }
+      row.sprintId = previousSprint;
+      row.points = existing?.points ?? null;
+    } else if (managerView()) {
+      row.sprintId = assignSprint(has("sprintId") ? value.sprintId : previousSprint, previousSprint);
+      row.points = has("points") ? cleanPoints(value.points) : cleanPoints(existing?.points);
+    } else {
+      row.sprintId = previousSprint;
+      row.points = existing?.points ?? null;
+    }
   }
   if (store === "tasks") {
     if (!existing) row.createdBy = currentActorId();
     else row.createdBy = existing.createdBy || null;
+    const actor = currentActorId();
+    const canAssign = actorIsAdmin() || !existing || existing.createdBy === actor;
+    if (canAssign && Array.isArray(value.assigneeIds)) {
+      row.assigneeIds = cleanAssigneeIds(value.assigneeIds);
+    } else if (existing) {
+      row.assigneeIds = taskAssignees(existing);
+    } else {
+      row.assigneeIds = [];
+    }
+    row.assigneeId = null;
     if (row.projectId) {
       const project = db.prepare("select * from projects where id = ?").get(row.projectId);
       if (!project) throw new Error("Unknown project");
-      const actor = currentActorId();
-      if (!actorIsAdmin() && project.userId !== actor && !assignedMembers(project).includes(actor)) {
+      const sameProject = !!(existing && existing.projectId === row.projectId);
+      const allowedByProject = actorIsAdmin() || project.userId === actor || assignedMembers(project).includes(actor);
+      if (!allowedByProject && !(sameProject && canWriteTask(existing))) {
         const error = new Error("Forbidden");
         error.status = 403;
         throw error;
@@ -767,25 +1551,122 @@ function putOne(store, value) {
       row.userId = existing.userId;
     }
     if (existing && !canWriteTask(existing)) throw new Error("Not found");
+    row.kind = normalizeKind(value.kind, existing?.kind);
+    if (row.kind === "story") row.parentTaskId = null;
+    assertKindShape(row);
+    const previousSprint = existing?.sprintId || null;
+    const has = (key) => Object.prototype.hasOwnProperty.call(value, key);
+    if (closedSprintId(previousSprint)) {
+      if (managerView()) {
+        const requestedSprint = has("sprintId") ? (value.sprintId || null) : previousSprint;
+        const requestedPoints = has("points") ? cleanPoints(value.points) : cleanPoints(existing?.points);
+        if ((requestedSprint || null) !== previousSprint || (row.kind !== "subtask" && requestedPoints !== cleanPoints(existing?.points))) {
+          throw fail("Sprint is closed", 400);
+        }
+      }
+      row.sprintId = previousSprint;
+      row.points = row.kind === "subtask" ? null : (existing?.points ?? null);
+    } else if (managerView()) {
+      row.sprintId = assignSprint(has("sprintId") ? value.sprintId : previousSprint, previousSprint);
+      row.points = row.kind === "subtask"
+        ? null
+        : (has("points") ? cleanPoints(value.points) : cleanPoints(existing?.points));
+    } else {
+      row.sprintId = previousSprint;
+      row.points = row.kind === "subtask" ? null : (existing?.points ?? null);
+    }
+    if (isRecurringTemplate(row) && row.sprintId) throw fail("A repeating template stays out of a sprint", 400);
+  }
+  if (store === "workLogs") {
+    const cleaned = cleanWorkLog(value, existing);
+    for (const key of Object.keys(row)) delete row[key];
+    Object.assign(row, { id: value.id, ...cleaned });
   }
   // shortcut: an import keeps its ids, so a row already owned by someone else is rejected
-  if (store !== "tasks" && store !== "projects" && existing && existing.userId !== userId) throw new Error("Not found");
+  if (store !== "tasks" && store !== "projects" && store !== "workLogs" && store !== "milestones" && store !== "sprints" && existing && existing.userId !== userId) {
+    throw new Error("Not found");
+  }
   const keys = Object.keys(row);
   for (const key of keys) assertIdent(key);
-  if (existing) {
-    const setKeys = keys.filter((k) => k !== "id");
-    const setClause = setKeys.map((k) => `${k} = ?`).join(", ");
-    const vals = setKeys.map((k) => serializeValue(row[k]));
-    db.prepare(`update ${store} set ${setClause} where id = ? and userId = ?`).run(...vals, row.id, existing.userId);
-  } else {
-    const placeholders = keys.map(() => "?").join(", ");
-    const vals = keys.map((k) => serializeValue(row[k]));
-    db.prepare(`insert into ${store} (${keys.join(", ")}) values (${placeholders})`).run(...vals);
-  }
+  const write = db.transaction(() => {
+    if (existing) {
+      const setKeys = keys.filter((k) => k !== "id");
+      const setClause = setKeys.map((k) => `${k} = ?`).join(", ");
+      const vals = setKeys.map((k) => serializeValue(row[k]));
+      db.prepare(`update ${store} set ${setClause} where id = ? and userId = ?`).run(...vals, row.id, existing.userId);
+    } else {
+      const placeholders = keys.map(() => "?").join(", ");
+      const vals = keys.map((k) => serializeValue(row[k]));
+      db.prepare(`insert into ${store} (${keys.join(", ")}) values (${placeholders})`).run(...vals);
+    }
+    if (store === "tasks") trackScope("task", existing, row);
+    if (store === "milestones") trackScope("milestone", existing, row);
+  });
+  write();
   recordActivity(row.userId, currentActorId(), store, existing ? "updated" : "created");
   maybeNotify(store, existing, row);
-  notifyShare(store, row);
+  notifyShare(store, row, existing);
   return row;
+}
+
+function startSprint(id) {
+  if (!managerView()) throw fail("Forbidden", 403);
+  const sprint = db.prepare("select * from sprints where id = ?").get(id);
+  if (!sprint) throw fail("Not found", 404);
+  if (sprint.status !== "planned") throw fail("Sprint cannot be started", 400);
+  if (db.prepare("select id from sprints where status = 'active'").get()) {
+    throw fail("Another sprint is already active", 400);
+  }
+  const now = Date.now();
+  const tasks = db.prepare("select id, points, status from tasks where sprintId = ?").all(id);
+  const milestones = db.prepare("select id, points, done from milestones where sprintId = ?").all(id);
+  const commitment = [
+    ...tasks.map((task) => ({ itemType: "task", itemId: task.id, points: cleanPoints(task.points) })),
+    ...milestones.map((item) => ({ itemType: "milestone", itemId: item.id, points: cleanPoints(item.points) })),
+  ];
+  const scopeLog = [];
+  for (const task of tasks) {
+    if (task.status === "done") {
+      scopeLog.push({ at: now, action: "complete", itemType: "task", itemId: task.id, points: cleanPoints(task.points) });
+    }
+  }
+  for (const item of milestones) {
+    if (item.done) {
+      scopeLog.push({ at: now, action: "complete", itemType: "milestone", itemId: item.id, points: cleanPoints(item.points) });
+    }
+  }
+  db.prepare(
+    "update sprints set status = 'active', startedAt = ?, commitment = ?, scopeLog = ?, updatedAt = ? where id = ?"
+  ).run(now, JSON.stringify(commitment), JSON.stringify(scopeLog), now, id);
+  recordActivity(sprint.userId || currentUserId(), currentActorId(), "sprints", "updated");
+  notifyShare("sprints", sprint);
+  return getOne("sprints", id);
+}
+
+function closeSprint(id, moveTo) {
+  if (!managerView()) throw fail("Forbidden", 403);
+  const sprint = db.prepare("select * from sprints where id = ?").get(id);
+  if (!sprint) throw fail("Not found", 404);
+  if (sprint.status !== "active") throw fail("Sprint is not active", 400);
+  const destination = moveTo || null;
+  if (destination) {
+    const next = db.prepare("select id, status from sprints where id = ?").get(destination);
+    if (!next || next.id === id || next.status !== "planned") throw fail("Choose a planned sprint", 400);
+  }
+  const now = Date.now();
+  const run = db.transaction(() => {
+    db.prepare(
+      "update tasks set sprintId = ?, updatedAt = ? where sprintId = ? and status != 'done'"
+    ).run(destination, now, id);
+    db.prepare(
+      "update milestones set sprintId = ?, updatedAt = ? where sprintId = ? and (done is null or done = 0)"
+    ).run(destination, now, id);
+    db.prepare("update sprints set status = 'closed', closedAt = ?, updatedAt = ? where id = ?").run(now, now, id);
+  });
+  run();
+  recordActivity(sprint.userId || currentUserId(), currentActorId(), "sprints", "updated");
+  notifyShare("sprints", sprint);
+  return getOne("sprints", id);
 }
 
 function writeNotice(recipientId, actor, kind, subject, href, coalesce) {
@@ -825,6 +1706,10 @@ function notifyAdmins(kind, subject, href, coalesce) {
 
 function maybeNotify(store, previous, row) {
   if (store === "logs" && !previous) notifyAdmins("journal_added", String(row.date || ""), "/journal", false);
+  if (store === "workLogs" && !previous) {
+    const task = db.prepare("select title from tasks where id = ?").get(row.taskId);
+    notifyAdmins("work_logged", clipSubject(task?.title || ""), `/tasks/${row.taskId}`, false);
+  }
   if (store !== "tasks") return;
   const title = clipSubject(row.title);
   if (!previous) notifyAdmins("task_created", title, `/tasks/${row.id}`, false);
@@ -857,6 +1742,40 @@ function markAllNotificationsRead(userId) {
 function delOne(store, id) {
   assertStore(store);
   denyOtherFinance(store);
+  if (store === "sprints") {
+    if (!managerView()) throw fail("Forbidden", 403);
+    const sprint = db.prepare("select * from sprints where id = ?").get(id);
+    if (!sprint) throw fail("Not found", 404);
+    if (sprint.status !== "planned") throw fail("Only a planned sprint can be deleted", 400);
+    const remove = db.transaction(() => {
+      db.prepare("update tasks set sprintId = null where sprintId = ?").run(id);
+      db.prepare("update milestones set sprintId = null where sprintId = ?").run(id);
+      db.prepare("delete from sprints where id = ?").run(id);
+    });
+    remove();
+    recordActivity(sprint.userId || currentUserId(), currentActorId(), store, "deleted");
+    notifyShare(store, sprint);
+    return;
+  }
+  if (store === "milestones") {
+    const milestone = db.prepare("select * from milestones where id = ?").get(id);
+    if (!milestone) throw fail("Not found", 404);
+    const project = db.prepare("select * from projects where id = ?").get(milestone.projectId);
+    if (!canEditProject(project)) throw fail("Not found", 404);
+    const result = db.prepare("delete from milestones where id = ?").run(id);
+    if (result.changes) {
+      appendScope(milestone.sprintId, {
+        at: Date.now(),
+        action: "remove",
+        itemType: "milestone",
+        itemId: id,
+        points: cleanPoints(milestone.points),
+      });
+      recordActivity(milestone.userId || currentUserId(), currentActorId(), store, "deleted");
+      notifyShare(store, milestone);
+    }
+    return;
+  }
   if (store === "tasks" || store === "projects") {
     const rows = store === "tasks" ? visibleTaskRows() : visibleProjectRows();
     const row = rows.find((item) => item.id === id);
@@ -865,8 +1784,43 @@ function delOne(store, id) {
     if (store === "tasks" && !canWriteTask(row)) throw new Error("Not found");
     const result = db.prepare(`delete from ${store} where id = ? and userId = ?`).run(id, row.userId);
     if (result.changes) {
+      if (store === "tasks") {
+        db.prepare("delete from workLogs where taskId = ?").run(id);
+        appendScope(row.sprintId, {
+          at: Date.now(),
+          action: "remove",
+          itemType: "task",
+          itemId: id,
+          points: cleanPoints(row.points),
+        });
+      }
+      if (store === "projects") {
+        const gone = db.prepare("select id, sprintId, points from milestones where projectId = ?").all(id);
+        for (const item of gone) {
+          appendScope(item.sprintId, {
+            at: Date.now(),
+            action: "remove",
+            itemType: "milestone",
+            itemId: item.id,
+            points: cleanPoints(item.points),
+          });
+        }
+        db.prepare("delete from milestones where projectId = ?").run(id);
+      }
       recordActivity(row.userId, currentActorId(), store, "deleted");
       notifyShare(store, row);
+    }
+    return;
+  }
+  if (store === "workLogs") {
+    const existing = db.prepare("select * from workLogs where id = ?").get(id);
+    if (!existing) throw new Error("Not found");
+    const task = existing.taskId ? db.prepare("select * from tasks where id = ?").get(existing.taskId) : undefined;
+    if (!task || !canWriteTask(task)) throw new Error("Not found");
+    const result = db.prepare("delete from workLogs where id = ? and userId = ?").run(id, existing.userId);
+    if (result.changes) {
+      recordActivity(existing.userId, currentActorId(), store, "deleted");
+      notifyShare(store, existing);
     }
     return;
   }
@@ -883,6 +1837,7 @@ function clearAll() {
     db.prepare(`delete from ${table} where userId = ?`).run(userId);
   }
   db.prepare("delete from user_config where userId = ?").run(userId);
+  clearTimesheetRows(userId);
   recordActivity(userId, currentActorId(), "workspace", "cleared");
 }
 
@@ -901,6 +1856,7 @@ function exportAll() {
     if (hidden && FINANCE_STORES.includes(table)) continue;
     data[table] = getAll(table, true);
   }
+  data.timesheet = exportTimesheet();
   return data;
 }
 
@@ -922,6 +1878,7 @@ function importAll(data) {
         insert(items);
       }
     }
+    importTimesheet(data);
   } finally {
     if (scoped) scoped.quiet = previous;
   }
@@ -1311,6 +2268,297 @@ function listActivity(limit = ACTIVITY_KEEP) {
   ).all(Math.min(ACTIVITY_KEEP, Math.max(1, limit)));
 }
 
+function timesheetFail(message, status) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+function timesheetDaySpan(from, to) {
+  const [fromYear, fromMonth, fromDate] = String(from).split("-").map(Number);
+  const [toYear, toMonth, toDate] = String(to).split("-").map(Number);
+  const start = Date.UTC(fromYear, fromMonth - 1, fromDate);
+  const end = Date.UTC(toYear, toMonth - 1, toDate);
+  return Math.round((end - start) / 86400000);
+}
+
+function readTimesheetPolicy() {
+  const row = db.prepare("select expectedHoursPerDay, weekHolidays from timesheet_policies where id = 'workplace'").get();
+  if (!row) return { expectedHoursPerDay: 8, weekHolidays: [] };
+  let holidays = [];
+  try {
+    holidays = JSON.parse(row.weekHolidays || "[]");
+  } catch {
+    holidays = [];
+  }
+  if (!Array.isArray(holidays)) holidays = [];
+  const hours = Number(row.expectedHoursPerDay);
+  return {
+    expectedHoursPerDay: Number.isFinite(hours) && hours > 0 ? hours : 8,
+    weekHolidays: [...new Set(holidays.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))].sort((a, b) => a - b),
+  };
+}
+
+function timesheetEmployees(actor) {
+  if (actor.role !== "admin") return [{ id: actor.id, name: actor.name }];
+  return db.prepare("select id, name from users where active = 1 order by name collate nocase").all();
+}
+
+function assertTimesheetActor(actor, userId) {
+  if (!userId || typeof userId !== "string") throw timesheetFail("Unknown user", 404);
+  if (actor.role !== "admin" && userId !== actor.id) throw timesheetFail("Forbidden", 403);
+  const user = db.prepare("select id, name, active from users where id = ?").get(userId);
+  if (!user || !user.active) throw timesheetFail("Unknown user", 404);
+  if (actor.role !== "admin" && user.id !== actor.id) throw timesheetFail("Forbidden", 403);
+  return user;
+}
+
+function presentEntry(row) {
+  return {
+    id: row.id,
+    userId: row.userId,
+    date: row.date,
+    startHour: row.startHour == null ? null : Number(row.startHour),
+    startMinute: row.startHour == null ? null : Number(row.startMinute) || 0,
+    endHour: row.endHour == null ? null : Number(row.endHour),
+    endMinute: row.endHour == null ? null : Number(row.endMinute) || 0,
+    breakHours:
+      Number(row.breakSet) || Number(row.breakHours) ? Number(row.breakHours) || 0 : null,
+    notes: row.notes || "",
+    transportation: row.transportation == null ? null : Number(row.transportation),
+  };
+}
+
+function presentVacation(row) {
+  return {
+    id: row.id,
+    userId: row.userId,
+    date: row.date,
+    note: row.note || "",
+  };
+}
+
+function parseOptionalHour(value) {
+  if (value == null || value === "") return null;
+  const hour = typeof value === "number" ? value : Number(value);
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) throw new Error("Enter a valid hour");
+  return hour;
+}
+
+function parseMinute(hour, value) {
+  if (hour == null) return null;
+  if (value == null || value === "") return 0;
+  const minute = typeof value === "number" ? value : Number(value);
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) throw new Error("Enter a valid minute");
+  return minute;
+}
+
+function parseBreakHours(value) {
+  if (value == null || value === "") return null;
+  const hours = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(hours) || hours < 0 || hours > 24) throw new Error("Enter a valid break");
+  return Math.round(hours * 100) / 100;
+}
+
+function parseTransportation(value) {
+  if (value == null || value === "") return null;
+  const amount = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(amount) || amount < 0 || amount > 1000000000) {
+    throw new Error("Enter a valid transportation amount");
+  }
+  return Math.round(amount * 100) / 100;
+}
+
+function upsertTimesheetEntry(userId, body) {
+  const date = String(body.date || "");
+  dayStart(date);
+  const startHour = parseOptionalHour(body.startHour);
+  const endHour = parseOptionalHour(body.endHour);
+  const startMinute = parseMinute(startHour, body.startMinute);
+  const endMinute = parseMinute(endHour, body.endMinute);
+  const breakHours = parseBreakHours(body.breakHours);
+  const storedBreak = breakHours == null ? 0 : breakHours;
+  const transportation = parseTransportation(body.transportation);
+  const notes = String(body.notes ?? "").trim().slice(0, 2000);
+  if ((startHour == null) !== (endHour == null)) throw new Error("Set both start and end time");
+  const shiftHours = startHour == null
+    ? null
+    : Math.round(((endHour * 60 + endMinute - (startHour * 60 + startMinute)) / 60) * 100) / 100;
+  if (shiftHours != null && shiftHours <= 0) throw new Error("End time must be after start time");
+  if (startHour == null && storedBreak > 0) throw new Error("Set both start and end time");
+  if (shiftHours != null && storedBreak > shiftHours) {
+    throw new Error("Break cannot be longer than the shift");
+  }
+  const existing = db.prepare("select id from timesheet_entries where userId = ? and date = ?").get(userId, date);
+  const empty = startHour == null && breakHours == null && !notes && transportation == null;
+  if (empty) {
+    if (existing) db.prepare("delete from timesheet_entries where id = ?").run(existing.id);
+    return { deleted: true, userId, date };
+  }
+  const requestedId = typeof body.id === "string" && body.id ? body.id : "";
+  const id = existing
+    ? existing.id
+    : (requestedId && !db.prepare("select id from timesheet_entries where id = ?").get(requestedId)
+      ? requestedId
+      : crypto.randomUUID());
+  db.prepare(
+    `insert into timesheet_entries
+      (id, userId, date, startHour, startMinute, endHour, endMinute, breakHours, breakSet, notes, transportation, updatedAt)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     on conflict(userId, date) do update set
+      startHour = excluded.startHour,
+      startMinute = excluded.startMinute,
+      endHour = excluded.endHour,
+      endMinute = excluded.endMinute,
+      breakHours = excluded.breakHours,
+      breakSet = excluded.breakSet,
+      notes = excluded.notes,
+      transportation = excluded.transportation,
+      updatedAt = excluded.updatedAt`
+  ).run(
+    id,
+    userId,
+    date,
+    startHour,
+    startMinute,
+    endHour,
+    endMinute,
+    storedBreak,
+    breakHours == null ? 0 : 1,
+    notes,
+    transportation,
+    Date.now(),
+  );
+  return presentEntry(db.prepare("select * from timesheet_entries where userId = ? and date = ?").get(userId, date));
+}
+
+function readTimesheet(actor, query) {
+  const from = String(query.from || "");
+  const to = String(query.to || "");
+  dayStart(from);
+  dayStart(to);
+  if (to < from) throw new Error("The end date is before the start date");
+  if (timesheetDaySpan(from, to) > 366) throw new Error("Pick a shorter range");
+  const user = assertTimesheetActor(actor, query.userId || actor.id);
+  const vacations = db.prepare(
+    "select id, userId, date, note from timesheet_vacations where userId = ? and date >= ? and date <= ? order by date"
+  ).all(user.id, from, to).map(presentVacation);
+  const entries = db.prepare(
+    "select * from timesheet_entries where userId = ? and date >= ? and date <= ? order by date"
+  ).all(user.id, from, to).map(presentEntry);
+  return {
+    employees: timesheetEmployees(actor),
+    user: { id: user.id, name: user.name },
+    policy: readTimesheetPolicy(),
+    vacations,
+    entries,
+  };
+}
+
+function saveTimesheetPolicy(actor, body) {
+  if (!actor || actor.role !== "admin") throw timesheetFail("Forbidden", 403);
+  const hours = Number(body.expectedHoursPerDay);
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 24) throw new Error("Enter the hours per day");
+  const expectedHoursPerDay = Math.round(hours * 100) / 100;
+  const raw = Array.isArray(body.weekHolidays) ? body.weekHolidays : [];
+  const weekHolidays = [...new Set(raw.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))].sort((a, b) => a - b);
+  db.prepare(
+    `insert into timesheet_policies (id, expectedHoursPerDay, weekHolidays, updatedAt)
+     values ('workplace', ?, ?, ?)
+     on conflict(id) do update set
+      expectedHoursPerDay = excluded.expectedHoursPerDay,
+      weekHolidays = excluded.weekHolidays,
+      updatedAt = excluded.updatedAt`
+  ).run(expectedHoursPerDay, JSON.stringify(weekHolidays), Date.now());
+  return readTimesheetPolicy();
+}
+
+function saveTimesheetEntry(actor, body) {
+  const user = assertTimesheetActor(actor, typeof body.userId === "string" && body.userId ? body.userId : actor.id);
+  return upsertTimesheetEntry(user.id, body);
+}
+
+function upsertTimesheetVacation(userId, body) {
+  const date = String(body.date || "");
+  dayStart(date);
+  const note = String(body.note ?? "").trim().slice(0, 200);
+  const existing = db.prepare("select id from timesheet_vacations where userId = ? and date = ?").get(userId, date);
+  if (existing) {
+    db.prepare("update timesheet_vacations set note = ? where id = ?").run(note, existing.id);
+  } else {
+    const requestedId = typeof body.id === "string" && body.id ? body.id : "";
+    const id = requestedId && !db.prepare("select id from timesheet_vacations where id = ?").get(requestedId)
+      ? requestedId
+      : crypto.randomUUID();
+    db.prepare(
+      "insert into timesheet_vacations (id, userId, date, note, createdAt) values (?, ?, ?, ?, ?)"
+    ).run(id, userId, date, note, Date.now());
+  }
+  return presentVacation(
+    db.prepare("select id, userId, date, note from timesheet_vacations where userId = ? and date = ?").get(userId, date)
+  );
+}
+
+function addTimesheetVacation(actor, body) {
+  if (!actor || actor.role !== "admin") throw timesheetFail("Forbidden", 403);
+  const user = assertTimesheetActor(actor, body.userId);
+  return upsertTimesheetVacation(user.id, body);
+}
+
+function deleteTimesheetVacation(actor, id) {
+  if (!actor || actor.role !== "admin") throw timesheetFail("Forbidden", 403);
+  if (!id) throw timesheetFail("Not found", 404);
+  const result = db.prepare("delete from timesheet_vacations where id = ?").run(id);
+  if (!result.changes) throw timesheetFail("Not found", 404);
+  return { ok: true };
+}
+
+function clearTimesheetRows(userId) {
+  db.prepare("delete from timesheet_entries where userId = ?").run(userId);
+  db.prepare("delete from timesheet_vacations where userId = ?").run(userId);
+}
+
+function exportTimesheet() {
+  const userId = currentUserId();
+  const full = actorIsAdmin() && currentActorId() === userId;
+  const entries = full
+    ? db.prepare("select * from timesheet_entries order by date").all()
+    : db.prepare("select * from timesheet_entries where userId = ? order by date").all(userId);
+  const vacations = full
+    ? db.prepare("select id, userId, date, note from timesheet_vacations order by date").all()
+    : db.prepare("select id, userId, date, note from timesheet_vacations where userId = ? order by date").all(userId);
+  return {
+    policy: readTimesheetPolicy(),
+    entries: entries.map(presentEntry),
+    vacations: vacations.map(presentVacation),
+  };
+}
+
+function importTimesheet(data) {
+  const bundle = data && data.timesheet;
+  if (!bundle || typeof bundle !== "object") return;
+  const userId = currentUserId();
+  const actorId = currentActorId();
+  const adminOwn = actorIsAdmin() && actorId === userId;
+  if (adminOwn && bundle.policy) saveTimesheetPolicy({ role: "admin" }, bundle.policy);
+  const entries = Array.isArray(bundle.entries) ? bundle.entries : [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    if (!adminOwn && entry.userId && entry.userId !== userId) continue;
+    const owner = adminOwn && typeof entry.userId === "string" && entry.userId ? entry.userId : userId;
+    if (!db.prepare("select id from users where id = ?").get(owner)) continue;
+    upsertTimesheetEntry(owner, entry);
+  }
+  const vacations = Array.isArray(bundle.vacations) ? bundle.vacations : [];
+  for (const vacation of vacations) {
+    if (!vacation || typeof vacation !== "object") continue;
+    if (!adminOwn && vacation.userId && vacation.userId !== userId) continue;
+    const owner = adminOwn && typeof vacation.userId === "string" && vacation.userId ? vacation.userId : userId;
+    if (!db.prepare("select id from users where id = ?").get(owner)) continue;
+    upsertTimesheetVacation(owner, vacation);
+  }
+}
+
 function parseRow(row) {
   const parsed = {};
   for (const [key, val] of Object.entries(row)) {
@@ -1346,6 +2594,8 @@ module.exports = {
   TABLES,
   getDataDir,
   getDbPath,
+  getSnapshotPath,
+  writeSnapshot,
   initDatabase,
   openAt,
   withUser,
@@ -1353,6 +2603,8 @@ module.exports = {
   getOne,
   putOne,
   delOne,
+  startSprint,
+  closeSprint,
   clearAll,
   clearStore,
   exportAll,
@@ -1384,4 +2636,9 @@ module.exports = {
   adminOverview,
   listActivity,
   deleteActivityRange,
+  readTimesheet,
+  saveTimesheetPolicy,
+  saveTimesheetEntry,
+  addTimesheetVacation,
+  deleteTimesheetVacation,
 };

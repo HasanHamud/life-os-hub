@@ -181,8 +181,17 @@ async function main() {
   if (moderated.status !== 200 || moderated.data.userId !== memberId) fail("Admin moderation did not stay in the member workspace");
   const adminAgain = await api("/api/tasks", { cookie: admin });
   if (!adminAgain.data.some((task) => task.title === "Member only task")) fail("Manager cannot see a member task");
+  const memberUnassigned = await api("/api/tasks", { cookie: member });
+  if (memberUnassigned.data.some((task) => task.title === "Member only task")) fail("Member can see a task the manager did not assign");
+  const assigned = await api("/api/tasks", {
+    method: "PUT",
+    cookie: admin,
+    user: memberId,
+    body: { ...moderated.data, assigneeIds: [memberId] },
+  });
+  if (assigned.status !== 200 || !assigned.data.assigneeIds.includes(memberId)) fail("Manager could not assign the moderated task");
   const memberAgain = await api("/api/tasks", { cookie: member });
-  if (!memberAgain.data.some((task) => task.title === "Member only task")) fail("Member cannot see the moderated task");
+  if (!memberAgain.data.some((task) => task.title === "Member only task")) fail("Member cannot see a task assigned to them");
 
   const now = Date.now();
   const owned = [

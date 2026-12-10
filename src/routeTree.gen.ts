@@ -9,8 +9,10 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as TimesheetRouteImport } from './routes/timesheet'
 import { Route as TasksRouteImport } from './routes/tasks'
 import { Route as TagsRouteImport } from './routes/tags'
+import { Route as SprintsRouteImport } from './routes/sprints'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ProjectsRouteImport } from './routes/projects'
 import { Route as ProfileRouteImport } from './routes/profile'
@@ -19,7 +21,6 @@ import { Route as JournalRouteImport } from './routes/journal'
 import { Route as GoalsRouteImport } from './routes/goals'
 import { Route as FinanceRouteImport } from './routes/finance'
 import { Route as CalendarRouteImport } from './routes/calendar'
-import { Route as AnalyticsRouteImport } from './routes/analytics'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as OthersRouteImport } from './routes/_others'
 import { Route as IndexRouteImport } from './routes/index'
@@ -43,6 +44,11 @@ import { Route as OthersPomodoroRouteImport } from './routes/_others/pomodoro'
 import { Route as OthersNotesRouteImport } from './routes/_others/notes'
 import { Route as OthersFocusRouteImport } from './routes/_others/focus'
 
+const TimesheetRoute = TimesheetRouteImport.update({
+  id: '/timesheet',
+  path: '/timesheet',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TasksRoute = TasksRouteImport.update({
   id: '/tasks',
   path: '/tasks',
@@ -51,6 +57,11 @@ const TasksRoute = TasksRouteImport.update({
 const TagsRoute = TagsRouteImport.update({
   id: '/tags',
   path: '/tags',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SprintsRoute = SprintsRouteImport.update({
+  id: '/sprints',
+  path: '/sprints',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -91,11 +102,6 @@ const FinanceRoute = FinanceRouteImport.update({
 const CalendarRoute = CalendarRouteImport.update({
   id: '/calendar',
   path: '/calendar',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const AnalyticsRoute = AnalyticsRouteImport.update({
-  id: '/analytics',
-  path: '/analytics',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdminRoute = AdminRouteImport.update({
@@ -211,7 +217,6 @@ const OthersFocusRoute = OthersFocusRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/admin': typeof AdminRouteWithChildren
-  '/analytics': typeof AnalyticsRoute
   '/calendar': typeof CalendarRoute
   '/finance': typeof FinanceRouteWithChildren
   '/goals': typeof GoalsRoute
@@ -220,8 +225,10 @@ export interface FileRoutesByFullPath {
   '/profile': typeof ProfileRoute
   '/projects': typeof ProjectsRoute
   '/settings': typeof SettingsRoute
+  '/sprints': typeof SprintsRoute
   '/tags': typeof TagsRoute
   '/tasks': typeof TasksRoute
+  '/timesheet': typeof TimesheetRoute
   '/focus': typeof OthersFocusRoute
   '/notes': typeof OthersNotesRoute
   '/pomodoro': typeof OthersPomodoroRoute
@@ -245,15 +252,16 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/admin': typeof AdminRouteWithChildren
-  '/analytics': typeof AnalyticsRoute
   '/calendar': typeof CalendarRoute
   '/goals': typeof GoalsRoute
   '/journal': typeof JournalRoute
   '/profile': typeof ProfileRoute
   '/projects': typeof ProjectsRoute
   '/settings': typeof SettingsRoute
+  '/sprints': typeof SprintsRoute
   '/tags': typeof TagsRoute
   '/tasks': typeof TasksRoute
+  '/timesheet': typeof TimesheetRoute
   '/focus': typeof OthersFocusRoute
   '/notes': typeof OthersNotesRoute
   '/pomodoro': typeof OthersPomodoroRoute
@@ -279,7 +287,6 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/_others': typeof OthersRouteWithChildren
   '/admin': typeof AdminRouteWithChildren
-  '/analytics': typeof AnalyticsRoute
   '/calendar': typeof CalendarRoute
   '/finance': typeof FinanceRouteWithChildren
   '/goals': typeof GoalsRoute
@@ -288,8 +295,10 @@ export interface FileRoutesById {
   '/profile': typeof ProfileRoute
   '/projects': typeof ProjectsRoute
   '/settings': typeof SettingsRoute
+  '/sprints': typeof SprintsRoute
   '/tags': typeof TagsRoute
   '/tasks': typeof TasksRoute
+  '/timesheet': typeof TimesheetRoute
   '/_others/focus': typeof OthersFocusRoute
   '/_others/notes': typeof OthersNotesRoute
   '/_others/pomodoro': typeof OthersPomodoroRoute
@@ -315,7 +324,6 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/admin'
-    | '/analytics'
     | '/calendar'
     | '/finance'
     | '/goals'
@@ -324,8 +332,10 @@ export interface FileRouteTypes {
     | '/profile'
     | '/projects'
     | '/settings'
+    | '/sprints'
     | '/tags'
     | '/tasks'
+    | '/timesheet'
     | '/focus'
     | '/notes'
     | '/pomodoro'
@@ -349,15 +359,16 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/admin'
-    | '/analytics'
     | '/calendar'
     | '/goals'
     | '/journal'
     | '/profile'
     | '/projects'
     | '/settings'
+    | '/sprints'
     | '/tags'
     | '/tasks'
+    | '/timesheet'
     | '/focus'
     | '/notes'
     | '/pomodoro'
@@ -382,7 +393,6 @@ export interface FileRouteTypes {
     | '/'
     | '/_others'
     | '/admin'
-    | '/analytics'
     | '/calendar'
     | '/finance'
     | '/goals'
@@ -391,8 +401,10 @@ export interface FileRouteTypes {
     | '/profile'
     | '/projects'
     | '/settings'
+    | '/sprints'
     | '/tags'
     | '/tasks'
+    | '/timesheet'
     | '/_others/focus'
     | '/_others/notes'
     | '/_others/pomodoro'
@@ -418,7 +430,6 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   OthersRoute: typeof OthersRouteWithChildren
   AdminRoute: typeof AdminRouteWithChildren
-  AnalyticsRoute: typeof AnalyticsRoute
   CalendarRoute: typeof CalendarRoute
   FinanceRoute: typeof FinanceRouteWithChildren
   GoalsRoute: typeof GoalsRoute
@@ -427,14 +438,23 @@ export interface RootRouteChildren {
   ProfileRoute: typeof ProfileRoute
   ProjectsRoute: typeof ProjectsRoute
   SettingsRoute: typeof SettingsRoute
+  SprintsRoute: typeof SprintsRoute
   TagsRoute: typeof TagsRoute
   TasksRoute: typeof TasksRoute
+  TimesheetRoute: typeof TimesheetRoute
   ProjectsProjectIdRoute: typeof ProjectsProjectIdRoute
   TasksTaskIdRoute: typeof TasksTaskIdRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/timesheet': {
+      id: '/timesheet'
+      path: '/timesheet'
+      fullPath: '/timesheet'
+      preLoaderRoute: typeof TimesheetRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/tasks': {
       id: '/tasks'
       path: '/tasks'
@@ -447,6 +467,13 @@ declare module '@tanstack/react-router' {
       path: '/tags'
       fullPath: '/tags'
       preLoaderRoute: typeof TagsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/sprints': {
+      id: '/sprints'
+      path: '/sprints'
+      fullPath: '/sprints'
+      preLoaderRoute: typeof SprintsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -503,13 +530,6 @@ declare module '@tanstack/react-router' {
       path: '/calendar'
       fullPath: '/calendar'
       preLoaderRoute: typeof CalendarRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/analytics': {
-      id: '/analytics'
-      path: '/analytics'
-      fullPath: '/analytics'
-      preLoaderRoute: typeof AnalyticsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/admin': {
@@ -741,7 +761,6 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   OthersRoute: OthersRouteWithChildren,
   AdminRoute: AdminRouteWithChildren,
-  AnalyticsRoute: AnalyticsRoute,
   CalendarRoute: CalendarRoute,
   FinanceRoute: FinanceRouteWithChildren,
   GoalsRoute: GoalsRoute,
@@ -750,8 +769,10 @@ const rootRouteChildren: RootRouteChildren = {
   ProfileRoute: ProfileRoute,
   ProjectsRoute: ProjectsRoute,
   SettingsRoute: SettingsRoute,
+  SprintsRoute: SprintsRoute,
   TagsRoute: TagsRoute,
   TasksRoute: TasksRoute,
+  TimesheetRoute: TimesheetRoute,
   ProjectsProjectIdRoute: ProjectsProjectIdRoute,
   TasksTaskIdRoute: TasksTaskIdRoute,
 }

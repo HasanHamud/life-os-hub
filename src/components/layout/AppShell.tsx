@@ -13,6 +13,7 @@ import { applyTheme } from "@/core/theme";
 import { applyLocale } from "@/core/locale";
 import { authState, setWorkspaceView, subscribeAuth } from "@/core/session";
 import { loadNotifications } from "@/core/notifications";
+import { subscribeLiveEvents } from "@/core/live-events";
 import { Toaster } from "@/components/ui/sonner";
 import { Button } from "@/components/ui/button";
 
@@ -58,17 +59,17 @@ function AuthenticatedShell() {
 
   useEffect(() => {
     void loadNotifications(false);
-    const source = new EventSource("/api/events");
-    source.onmessage = () => {
-      Promise.all([
-        useStore.getState().load(),
-        useLearnStore.getState().load(),
-      ]).catch((e) => console.error("Bridge reload failed", e));
-    };
-    source.addEventListener("notification", () => {
-      void loadNotifications(true);
+    return subscribeLiveEvents({
+      onChanged: () => {
+        Promise.all([
+          useStore.getState().load(),
+          useLearnStore.getState().load(),
+        ]).catch((e) => console.error("Bridge reload failed", e));
+      },
+      onNotification: () => {
+        void loadNotifications(true);
+      },
     });
-    return () => source.close();
   }, []);
 
   return (

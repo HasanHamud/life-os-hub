@@ -1,17 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { PageContainer, PageHeader } from "@/components/layout/PageHeader";
 import { useStore } from "@/core/store";
 import { personName, usePeople } from "@/core/people";
-import type { TaskStatus, Priority, RecurrenceFreq } from "@/core/types";
+import type { TaskStatus, Priority, RecurrenceFreq, WorkItemKind } from "@/core/types";
+import { kindOf, parentsFor, WORK_KINDS } from "@/core/sprints";
+import { SizePicker, useSizeLabel } from "@/components/sprints/SizePicker";
 import { format } from "date-fns";
 import { formatWhen } from "@/core/utils";
-import { ArrowLeft, Trash2 } from "lucide-react";
+import { authState, subscribeAuth, viewUserId } from "@/core/session";
+import { TaskWorkLog } from "@/components/tasks/TaskWorkLog";
+import { ArrowLeft, ChevronDown, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -26,10 +32,16 @@ function isStatus(value: unknown): value is TaskStatus {
   return typeof value === "string" && (STATUSES as string[]).includes(value);
 }
 
+function isKind(value: unknown): value is WorkItemKind {
+  return typeof value === "string" && (WORK_KINDS as string[]).includes(value);
+}
+
 export const Route = createFileRoute("/tasks_/$taskId")({
   validateSearch: (search: Record<string, unknown>) => ({
     status: isStatus(search.status) ? search.status : undefined,
     projectId: typeof search.projectId === "string" ? search.projectId : undefined,
+    sprintId: typeof search.sprintId === "string" ? search.sprintId : undefined,
+    kind: isKind(search.kind) ? search.kind : undefined,
   }),
   head: () => ({ meta: [{ title: i18n.t("meta.task") }] }),
   component: TaskPage,
@@ -37,13 +49,18 @@ export const Route = createFileRoute("/tasks_/$taskId")({
 
 function TaskPage() {
   const { t } = useTranslation();
+  const sizeLabel = useSizeLabel();
   const { taskId } = Route.useParams();
   const search = Route.useSearch();
   const navigate = useNavigate();
   const isNew = taskId === "new";
-  const { tasks, projects, goals, tags, loaded, upsertTask, deleteTask, setTaskStatus } = useStore();
+  const { tasks, projects, goals, tags, sprints, loaded, upsertTask, deleteTask, setTaskStatus } = useStore();
   const people = usePeople();
+  const me = useSyncExternalStore(subscribeAuth, () => authState().user);
+  const viewingOther = useSyncExternalStore(subscribeAuth, () => !!viewUserId());
+  const canPlan = me?.role === "admin" && !viewingOther;
   const existing = isNew ? undefined : tasks.find((t) => t.id === taskId);
+  const canAssign = !existing || me?.role === "admin" || existing.createdBy === me?.id;
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -54,13 +71,16 @@ function TaskPage() {
   const [projectId, setProjectId] = useState("none");
   const [goalId, setGoalId] = useState("none");
   const [parentTaskId, setParentTaskId] = useState("none");
-  const [assigneeId, setAssigneeId] = useState("none");
+  const [assigneeIds, setAssigneeIds] = useState<string[]>([]);
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [dependsOnIds, setDependsOnIds] = useState<string[]>([]);
   const [recFreq, setRecFreq] = useState<RecurrenceFreq>("none");
   const [recDays, setRecDays] = useState<number[]>([]);
   const [recInterval, setRecInterval] = useState("2");
   const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
+  const [kind, setKind] = useState<WorkItemKind>("task");
+  const [sprintId, setSprintId] = useState("none");
+  const [points, setPoints] = useState("");
 
   const subtasks = existing ? tasks.filter((t) => t.parentTaskId === existing.id) : [];
   const selectedProject = projects.find((p) => p.id === projectId);
@@ -78,12 +98,15 @@ function TaskPage() {
     setProjectId(existing?.projectId ?? search.projectId ?? "none");
     setGoalId(existing?.goalId ?? "none");
     setParentTaskId(existing?.parentTaskId ?? "none");
-    setAssigneeId(existing?.assigneeId ?? "none");
+    setAssigneeIds(existing?.assigneeIds ?? []);
     setTagIds(existing?.tagIds ?? []);
     setDependsOnIds(existing?.dependsOnIds ?? []);
     setRecFreq(existing?.recurrence?.freq ?? "none");
     setRecDays(existing?.recurrence?.weekdays ?? []);
     setRecInterval(existing?.recurrence?.intervalDays ? String(existing.recurrence.intervalDays) : "2");
+    setKind(existing?.kind ?? search.kind ?? (existing?.parentTaskId ? "subtask" : "task"));
+    setSprintId(existing?.sprintId ?? search.sprintId ?? "none");
+    setPoints(existing?.points ? String(existing.points) : "");
     // Seed once per task. Later store updates (subtasks, archive) must not wipe the form.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, taskId]);
@@ -99,6 +122,7 @@ function TaskPage() {
       title: subTitle,
       status: "todo",
       priority: "med",
+      kind: "subtask",
       parentTaskId: existing.id,
       projectId: existing.projectId,
       goalId: existing.goalId,
@@ -113,18 +137,27 @@ function TaskPage() {
       toast.error(t("errors.titleRequired"));
       return;
     }
+    if (kind === "subtask" && parentTaskId === "none") {
+      toast.error(t("tasks.parentRequired"));
+      return;
+    }
     const task = await upsertTask({
       id: existing?.id,
       title: title.trim(),
       description: description.trim() || undefined,
       status, priority,
+      kind,
       effort: effort ? Number(effort) : undefined,
       deadline: deadline ? new Date(deadline).getTime() : undefined,
       projectId: projectId === "none" ? null : projectId,
       goalId: goalId === "none" ? undefined : goalId,
-      parentTaskId: parentTaskId === "none" ? undefined : parentTaskId,
-      assigneeId: assigneeId === "none" ? null : assigneeId,
+      parentTaskId: kind === "story" || parentTaskId === "none" ? null : parentTaskId,
+      assigneeIds,
       tagIds, dependsOnIds,
+      ...(canPlan ? {
+        sprintId: sprintId === "none" ? null : sprintId,
+        points: kind === "subtask" ? null : (points ? Number(points) : null),
+      } : {}),
       recurrence: recFreq === "none" ? undefined : {
         freq: recFreq,
         weekdays: recFreq === "weekly" ? recDays : undefined,
@@ -144,7 +177,10 @@ function TaskPage() {
     navigate({ to: "/tasks" });
   };
 
-  const possibleParents = tasks.filter((t) => t.id !== existing?.id && !t.parentTaskId);
+  const allowedParents = parentsFor(kind);
+  const possibleParents = tasks.filter((task) => (
+    task.id !== existing?.id && !!allowedParents?.includes(kindOf(task))
+  ));
   const possibleDeps = tasks.filter((t) => t.id !== existing?.id);
 
   if (loaded && !isNew && !existing) {
@@ -205,6 +241,20 @@ function TaskPage() {
 
         <div className="rounded-xl border bg-card p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
+            <Label className="text-xs">{t("tasks.type")}</Label>
+            <Select value={kind} onValueChange={(value) => {
+              const next = value as WorkItemKind;
+              setKind(next);
+              if (next === "story") setParentTaskId("none");
+              if (next === "subtask") setPoints("");
+            }}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {WORK_KINDS.map((item) => <SelectItem key={item} value={item}>{t(`kind.${item}`)}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
             <Label className="text-xs">{t("common.status")}</Label>
             <Select value={status} onValueChange={(v) => setStatus(v as TaskStatus)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
@@ -225,6 +275,35 @@ function TaskPage() {
           <div>
             <Label className="text-xs">{t("tasks.effort")}</Label>
             <Input type="number" min={0} value={effort} onChange={(e) => setEffort(e.target.value)} placeholder={t("tasks.effortPh")} />
+          </div>
+          {kind !== "subtask" && (
+            <div className="sm:col-span-2">
+              <Label className="text-xs">{t("sizes.label")}</Label>
+              {canPlan ? (
+                <SizePicker
+                  value={points ? Number(points) : null}
+                  onChange={(next) => setPoints(next == null ? "" : String(next))}
+                />
+              ) : (
+                <p className="text-sm">{sizeLabel(points ? Number(points) : null) ?? t("common.none")}</p>
+              )}
+            </div>
+          )}
+          <div>
+            <Label className="text-xs">{t("tasks.sprint")}</Label>
+            {canPlan && sprints.find((sprint) => sprint.id === sprintId)?.status !== "closed" ? (
+              <Select value={sprintId} onValueChange={setSprintId}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">{t("tasks.unscheduled")}</SelectItem>
+                  {sprints.filter((sprint) => sprint.status !== "closed" || sprint.id === sprintId).map((sprint) => (
+                    <SelectItem key={sprint.id} value={sprint.id}>{sprint.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <p className="text-sm">{sprints.find((sprint) => sprint.id === sprintId)?.name || t("tasks.unscheduled")}</p>
+            )}
           </div>
           <div>
             <Label className="text-xs">{t("tasks.deadline")}</Label>
@@ -250,16 +329,55 @@ function TaskPage() {
           </div>
           <div>
             <Label className="text-xs">{t("tasks.assign")}</Label>
-            <Select value={assigneeId} onValueChange={setAssigneeId}>
-              <SelectTrigger><SelectValue placeholder={t("tasks.unassigned")} /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">{t("tasks.unassigned")}</SelectItem>
-                {assigneeId !== "none" && !people.some((p) => p.id === assigneeId) && (
-                  <SelectItem value={assigneeId}>{t("tasks.unknownUser")}</SelectItem>
-                )}
-                {people.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  disabled={!canAssign}
+                  className="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <span className={cn("truncate text-start", assigneeIds.length === 0 && "text-muted-foreground")}>
+                    {assigneeIds.length === 0
+                      ? t("tasks.unassigned")
+                      : assigneeIds.map((id) => personName(people, id) || t("tasks.unknownUser")).join(", ")}
+                  </span>
+                  <ChevronDown className="h-4 w-4 shrink-0 opacity-50" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-1" align="start">
+                <div className="max-h-64 overflow-y-auto">
+                  {people.map((person) => {
+                    const on = assigneeIds.includes(person.id);
+                    return (
+                      <label key={person.id} className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-accent">
+                        <Checkbox
+                          checked={on}
+                          onCheckedChange={(checked) => {
+                            setAssigneeIds(checked ? [...assigneeIds, person.id] : assigneeIds.filter((id) => id !== person.id));
+                          }}
+                        />
+                        <span className="truncate">{person.name}</span>
+                      </label>
+                    );
+                  })}
+                  {assigneeIds.filter((id) => !people.some((person) => person.id === id)).map((id) => (
+                    <label key={id} className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-accent">
+                      <Checkbox
+                        checked
+                        onCheckedChange={(checked) => {
+                          if (!checked) setAssigneeIds(assigneeIds.filter((item) => item !== id));
+                        }}
+                      />
+                      <span className="truncate">{t("tasks.unknownUser")}</span>
+                    </label>
+                  ))}
+                  {people.length === 0 && assigneeIds.length === 0 && (
+                    <p className="px-2 py-3 text-xs text-muted-foreground">{t("tasks.noAssignees")}</p>
+                  )}
+                </div>
+              </PopoverContent>
+            </Popover>
+            <p className="text-[11px] text-muted-foreground mt-1">{t("tasks.assignHint")}</p>
           </div>
           <div>
             <Label className="text-xs">{t("common.goal")}</Label>
@@ -271,16 +389,20 @@ function TaskPage() {
               </SelectContent>
             </Select>
           </div>
+          {kind !== "story" && (
           <div className="sm:col-span-2">
             <Label className="text-xs">{t("tasks.parent")}</Label>
             <Select value={parentTaskId} onValueChange={setParentTaskId}>
               <SelectTrigger><SelectValue placeholder={t("common.none")} /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="none">{t("common.none")}</SelectItem>
-                {possibleParents.map((t) => <SelectItem key={t.id} value={t.id}>{t.title}</SelectItem>)}
+                {kind !== "subtask" && <SelectItem value="none">{t("common.none")}</SelectItem>}
+                {kind === "subtask" && <SelectItem value="none">{t("tasks.parentRequired")}</SelectItem>}
+                {possibleParents.map((task) => <SelectItem key={task.id} value={task.id}>{task.title}</SelectItem>)}
               </SelectContent>
             </Select>
+            {kind === "subtask" && <p className="mt-1 text-[11px] text-muted-foreground">{t("tasks.parentRequired")}</p>}
           </div>
+          )}
         </div>
 
         <div className="rounded-xl border bg-card p-4">
@@ -420,9 +542,11 @@ function TaskPage() {
               </div>
             )}
           </div>
-        </div>
+          </div>
         </div>
       </div>
+
+      {existing && <TaskWorkLog taskId={existing.id} />}
     </PageContainer>
   );
 }
